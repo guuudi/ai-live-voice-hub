@@ -13,7 +13,7 @@
   "volume": "+0%",
   "qwen_model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
   "qwen_speaker": "Ono_Anna",
-  "qwen_instruct": "用元气满满、俏皮可爱、带一点小得意的语气说",
+  "qwen_instruct": "用元气满满、俏皮可爱、带一点小得意的语气说，语速可以稍微快一点",
   "max_chars": 260,
   "clipboard_min_chars": 8,
   "clipboard_max_chars": 3000

@@ -307,7 +307,7 @@ async function fetchStatus() {
       ? `<span class="badge green">GPU: ${qs.gpu_name}</span>`
       : `<span class="badge">CPU 模式</span>`;
     const loadBadge = qs.loaded
-      ? `<span class="badge green">已驻留显存 (${qs.vram_allocated_mb} MB)</span>`
+      ? `<span class="badge green">已驻留显存 (${qs.vram_allocated_mb} MB · ${escapeHtml(qs.backend || 'CUDA')})</span>`
       : `<span class="badge">未加载（首次合成或点预加载时载入）</span>`;
     const lanLines = (data.lan_urls || []).map(u => `<strong>${u}</strong>`).join(' / ');
     document.getElementById('lanInfo').innerHTML =
@@ -417,7 +417,8 @@ async function stopAllAudio() {
 async function playTextOnBrowser(text, source='mobile') {
   const st = document.getElementById('speakStatus');
   if (!text.trim()) { st.textContent = '请先输入或粘贴文本。'; return; }
-  st.textContent = '正在合成情绪语音（首次加载模型约需几秒）...';
+  const t0 = performance.now();
+  st.textContent = '正在合成情绪语音...';
   try {
     const res = await fetch('/api/tts', {
       method: 'POST',
@@ -426,12 +427,13 @@ async function playTextOnBrowser(text, source='mobile') {
     });
     if (!res.ok) throw new Error('合成失败 ' + res.status);
     const blob = await res.blob();
+    const sec = ((performance.now() - t0) / 1000).toFixed(2);
     const url = URL.createObjectURL(blob);
     const audio = document.getElementById('audioPlayer');
     audio.src = url;
     audio.style.display = 'block';
     await audio.play();
-    st.textContent = '正在当前设备播放...';
+    st.textContent = `正在当前设备播放（合成耗时 ${sec} 秒）`;
     fetchStatus();
   } catch (e) {
     st.textContent = '播放失败：' + e.message;
@@ -451,10 +453,10 @@ async function playTextOnPC(text, source='manual') {
 }
 
 function testVoiceLocal() {
-  playTextOnBrowser('哇，太棒啦！我现在已经换上本地情感语音引擎啦，你听听这个语气是不是自然活泼多了？', 'test-local');
+  playTextOnBrowser('哈喽！我现在提速啦，你听听这个语气怎么样？', 'test-local');
 }
 function testVoicePC() {
-  playTextOnPC('哇，太棒啦！我现在已经换上本地情感语音引擎啦，你听听这个语气是不是自然活泼多了？', 'test-pc');
+  playTextOnPC('哈喽！我现在提速啦，你听听这个语气怎么样？', 'test-pc');
 }
 function playOnThisDevice() {
   playTextOnBrowser(document.getElementById('speakInput').value, 'mobile');

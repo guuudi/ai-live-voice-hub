@@ -30,6 +30,7 @@ from qwen_tts_engine import (
     get_qwen_status,
     is_qwen_tts_available,
     load_qwen_model,
+    split_into_sentences,
     synthesize_qwen_wav_bytes,
     unload_qwen_model,
 )
@@ -115,7 +116,7 @@ def spawn_play_file(audio_path: str, delete_after: bool = True):
     args = [find_pythonw(), WORKER_PATH, "--play-file", audio_path]
     if delete_after:
         args.append("--delete")
-    subprocess.Popen(
+    return subprocess.Popen(
         args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -165,16 +166,55 @@ async def speak_on_pc_async(text: str, source: str = "manual", overrides: dict =
         return ""
     if my_epoch and my_epoch != SPEAK_EPOCH:
         return ""
+
+    overrides = overrides or {}
+    engine = overrides.get("tts_engine") or cfg.get("tts_engine", "qwen3")
+
+    # Sentence-by-sentence streaming pipeline for Qwen3-TTS: play sentence #1 immediately while synthesizing #2!
+    chunks = split_into_sentences(cleaned) if (engine == "qwen3" and is_qwen_tts_available()) else [cleaned]
+    if not chunks:
+        return ""
+
     try:
-        audio_bytes, _mime, ext, engine_used = await synthesize_audio_auto(cleaned, cfg, overrides)
-        if not audio_bytes or (my_epoch and my_epoch != SPEAK_EPOCH):
-            return ""
-        record_history(source, engine_used, cleaned)
-        fd, tmp_audio = tempfile.mkstemp(prefix="agy_play_", suffix=ext, dir=TMP_DIR)
-        os.close(fd)
-        with open(tmp_audio, "wb") as f:
-            f.write(audio_bytes)
-        spawn_play_file(tmp_audio, delete_after=True)
+        play_queue: asyncio.Queue = asyncio.Queue()
+        recorded = False
+
+        async def _player_loop():
+            while True:
+                item = await play_queue.get()
+                if item is None:
+                    break
+                audio_path = item
+                if my_epoch and my_epoch != SPEAK_EPOCH:
+                    try:
+                        os.remove(audio_path)
+                    except Exception:
+                        pass
+                    continue
+                proc = spawn_play_file(audio_path, delete_after=True)
+                # Wait asynchronously for this chunk to finish playing before starting next chunk
+                loop = asyncio.get_running_loop()
+                await loop.run_in_executor(None, proc.wait)
+
+        player_task = asyncio.create_task(_player_loop())
+        try:
+            for chunk in chunks:
+                if my_epoch and my_epoch != SPEAK_EPOCH:
+                    break
+                audio_bytes, _mime, ext, engine_used = await synthesize_audio_auto(chunk, cfg, overrides)
+                if not audio_bytes or (my_epoch and my_epoch != SPEAK_EPOCH):
+                    break
+                if not recorded:
+                    record_history(source, engine_used, cleaned)
+                    recorded = True
+                fd, tmp_audio = tempfile.mkstemp(prefix="agy_play_", suffix=ext, dir=TMP_DIR)
+                os.close(fd)
+                with open(tmp_audio, "wb") as f:
+                    f.write(audio_bytes)
+                await play_queue.put(tmp_audio)
+        finally:
+            await play_queue.put(None)
+            await player_task
         return cleaned
     except Exception as e:
         log_msg(f"speak_on_pc_async error: {type(e).__name__}: {e}")
