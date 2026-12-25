@@ -12,9 +12,13 @@
   "rate": "+5%",
   "volume": "+0%",
   "qwen_model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-  "qwen_speaker": "Ono_Anna",
-  "qwen_instruct": "用元气满满、俏皮可爱、带一点小得意的语气说，语速可以稍微快一点",
-  "max_chars": 260,
+  "qwen_speaker": "Sohee",
+  "qwen_instruct": "用开心活泼、像好朋友面对面聊天一样自然的语气说，语调轻快带点笑意",
+  "max_chars": 140,
   "clipboard_min_chars": 8,
-  "clipboard_max_chars": 3000
+  "clipboard_max_chars": 3000,
+  "vision_model": "gemini-4-neon",
+  "vision_thinking_level": "low",
+  "vision_dynamic_emotion": true,
+  "vision_persona": "你是一位性格元气、反应机灵、说话像好朋友聊天一样的直播解说搭子。看到镜头里的物品、动作或细节时，直接用自然口语点评、夸赞、吐槽或科普，控制在2到3句（约40到80字），绝不要说“图片中显示”“画面里有一个”这种僵硬机械的开场白。"
 }

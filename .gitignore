@@ -3,6 +3,7 @@ server.pid
 worker.pid
 last_spoken.json
 voice_hub.log
+.secrets.json
 *.log
 
 # Isolated D-drive environment, caches, and downloaded models

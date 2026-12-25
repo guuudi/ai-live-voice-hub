@@ -212,6 +212,93 @@
     <div class="status-line" id="cfgStatus"></div>
   </div>
 
+  <!-- Camera Live Narration (DJI Pocket 4P / Webcam + Gemini 4 Neon + Qwen3 Emotion) -->
+  <div class="card">
+    <h2>📹 DJI Pocket 4P / 摄像头直播讲解（Gemini 4 Neon + 动态情绪联动）</h2>
+    <div class="sub" style="margin-bottom:10px;">
+      DJI Pocket 4P 用 USB-C 连电脑选「摄像头模式（Webcam）」后，在下方设备列表中直接选择即可。API Key 仅保存在 D 盘本地 <code>.secrets.json</code>（不进 Git）。
+    </div>
+
+    <div class="grid">
+      <label class="field">Gemini API Key（本地存放于 D 盘，留空不修改）
+        <input type="password" id="geminiApiKey" placeholder="输入 Google AI Studio 的 AIza... Key" />
+      </label>
+      <label class="field">视觉大脑模型
+        <select id="vision_model" onchange="saveVisionSettings()"></select>
+      </label>
+      <label class="field">推理深度（直播推荐 low，快且机灵）
+        <select id="vision_thinking_level" onchange="saveVisionSettings()">
+          <option value="minimal">minimal（最快）</option>
+          <option value="low">low（直播推荐，1-2秒）</option>
+          <option value="medium">medium（更细致）</option>
+        </select>
+      </label>
+    </div>
+    <div class="btn-row" style="margin-top:8px;">
+      <button class="ok" onclick="saveApiKeyLocal()">🔑 保存本地 API Key</button>
+      <button class="secondary" onclick="resetVisionMem()">🔄 清空本场连续记忆</button>
+      <span id="visionKeyBadge" class="badge" style="align-self:center;">检测 Key 状态中...</span>
+    </div>
+
+    <div class="toggle-row" style="margin-top:8px;">
+      <div class="toggle-info">
+        <div class="title">🎭 动态情绪联动 Qwen3-TTS</div>
+        <div class="desc">开启后，Gemini 4 Neon 每讲一句话会自动附带情绪指令驱动本地语音（惊喜/俏皮/温柔自动切换）</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="vision_dynamic_emotion" onchange="saveVisionSettings()"><span class="slider"></span></label>
+    </div>
+
+    <label class="field" style="margin-top:10px;">直播搭子人设提示词（可自由修改风格）
+      <textarea id="vision_persona" style="min-height:68px;" onchange="saveVisionSettings()"></textarea>
+    </label>
+
+    <div class="grid" style="margin-top:12px;">
+      <label class="field">摄像头设备（插入 DJI Pocket 4P 后点刷新）
+        <select id="cameraSelect"></select>
+      </label>
+      <label class="field">自动巡检间隔
+        <select id="autoIntervalSec">
+          <option value="6">每 6 秒检测画面变化</option>
+          <option value="10" selected>每 10 秒检测画面变化</option>
+          <option value="15">每 15 秒检测画面变化</option>
+          <option value="25">每 25 秒检测画面变化</option>
+        </select>
+      </label>
+      <label class="field">播报输出设备
+        <select id="visionOutputTarget">
+          <option value="pc">🖥️ 电脑扬声器（推荐给 OBS 捕获）</option>
+          <option value="browser">📱 当前浏览器/手机播放</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="btn-row">
+      <button onclick="startCamera()">📷 开启摄像头预览</button>
+      <button class="secondary" onclick="refreshCameras()">🔄 刷新摄像头列表</button>
+      <button class="secondary" onclick="stopCamera()">✖ 关闭摄像头</button>
+    </div>
+
+    <div style="margin-top:12px; position:relative; background:#020617; border-radius:12px; overflow:hidden; border:1px solid var(--border); min-height:180px; display:flex; align-items:center; justify-content:center;">
+      <video id="camVideo" autoplay playsinline muted style="width:100%; max-height:360px; object-fit:contain; display:none;"></video>
+      <div id="camPlaceholder" class="sub">摄像头未开启（连接 DJI Pocket 4P 后点击「开启摄像头预览」）</div>
+      <canvas id="camCanvas" style="display:none;"></canvas>
+      <canvas id="diffCanvas" width="64" height="36" style="display:none;"></canvas>
+    </div>
+
+    <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+      <input type="text" id="visionNoteInput" style="flex:1; min-width:200px;" placeholder="可选：输入弹幕问题或提示（如“这个材质怎么样？”），留空则自由发挥讲解" />
+    </div>
+    <div class="btn-row">
+      <button class="purple" id="btnSnapNarrate" onclick="captureAndNarrate(false)">📸 识别画面并讲解（快捷键 Alt+S）</button>
+      <button class="ok" id="btnAutoNarrate" onclick="toggleAutoNarrate()">▶ 开启自动巡检讲解</button>
+    </div>
+    <div class="status-line" id="visionStatus"></div>
+    <div class="lan-box" id="visionTranscript" style="display:none;"></div>
+    <div class="sub" style="margin-top:8px;">
+      💡 <strong>OBS 推流收声技巧</strong>：在 OBS 来源中点「+ → 应用程序音频捕获」，选择 <code>pythonw.exe</code>，观众即可清晰听到 AI 情绪讲解且不串入其他桌面杂音。
+    </div>
+  </div>
+
   <!-- Manual / Cloud Reply Player -->
   <div class="card">
     <h2>📢 云端/任意对话朗读（支持安卓手机直接出声）</h2>
@@ -299,6 +386,16 @@ async function fetchStatus() {
     voiceSel.value = cfg.voice || 'zh-CN-XiaoyiNeural';
     document.getElementById('rate').value = cfg.rate || '+5%';
     document.getElementById('whisper_model').value = cfg.whisper_model || 'base';
+
+    const vmSel = document.getElementById('vision_model');
+    if (vmSel) {
+      vmSel.innerHTML = (data.vision_models || []).map(m => `<option value="${m.id}">${m.label}</option>`).join('');
+      vmSel.value = cfg.vision_model || 'gemini-4-neon';
+      document.getElementById('vision_thinking_level').value = cfg.vision_thinking_level || 'low';
+      document.getElementById('vision_dynamic_emotion').checked = cfg.vision_dynamic_emotion !== false;
+      document.getElementById('vision_persona').value = cfg.vision_persona || '';
+      renderVisionBadge(data.vision_status || {});
+    }
 
     updateEngineVisibility();
 
@@ -593,7 +690,266 @@ async function pushSttToPC() {
   document.getElementById('sttStatus').textContent = data.ok ? '✅ 已推送到电脑剪贴板，去 Antigravity 直接 Ctrl+V 即可！' : '推送失败';
 }
 
+// === Camera Live Narration (DJI Pocket 4P / Webcam) ===
+let camStream = null;
+let autoTimer = null;
+let visionBusy = false;
+let prevDiffPixels = null;
+
+function renderVisionBadge(vs) {
+  const b = document.getElementById('visionKeyBadge');
+  if (!b) return;
+  if (vs.configured) {
+    b.className = 'badge green';
+    b.textContent = `Key 已就绪 (${vs.masked} · 记忆 ${vs.memory_turns || 0} 轮)`;
+  } else {
+    b.className = 'badge';
+    b.textContent = '未配置 API Key（请填写后点保存）';
+  }
+}
+
+async function saveApiKeyLocal() {
+  const inp = document.getElementById('geminiApiKey');
+  const key = inp.value.trim();
+  const st = document.getElementById('visionStatus');
+  if (!key) { st.textContent = '请先输入 Google AI Studio 的 API Key。'; return; }
+  const res = await fetch('/api/vision/key', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ api_key: key })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    inp.value = '';
+    renderVisionBadge(data.vision_status || {});
+    st.textContent = '✅ API Key 已安全保存在 D 盘本地 .secrets.json！';
+  } else {
+    st.textContent = '保存失败：' + (data.error || '');
+  }
+}
+
+async function resetVisionMem() {
+  const res = await fetch('/api/vision/reset', { method: 'POST' });
+  const data = await res.json();
+  renderVisionBadge(data.vision_status || {});
+  document.getElementById('visionStatus').textContent = '🔄 已清空本场画面记忆，下一句会作为新话题开场。';
+}
+
+async function saveVisionSettings() {
+  const payload = {
+    vision_model: document.getElementById('vision_model').value,
+    vision_thinking_level: document.getElementById('vision_thinking_level').value,
+    vision_dynamic_emotion: document.getElementById('vision_dynamic_emotion').checked,
+    vision_persona: document.getElementById('vision_persona').value,
+  };
+  await fetch('/api/config', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  document.getElementById('visionStatus').textContent = '直播视觉参数已保存！';
+}
+
+async function refreshCameras() {
+  const sel = document.getElementById('cameraSelect');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    sel.innerHTML = '<option value="">当前非安全上下文，请在电脑 127.0.0.1 打开</option>';
+    return;
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter(d => d.kind === 'videoinput');
+    if (!cams.length) {
+      sel.innerHTML = '<option value="">未检测到摄像头（请先开启预览授权或插上 DJI Pocket 4P）</option>';
+      return;
+    }
+    const prev = sel.value;
+    sel.innerHTML = cams.map((c, i) => {
+      const label = c.label || `摄像头 #${i + 1}`;
+      return `<option value="${escapeHtml(c.deviceId)}">${escapeHtml(label)}</option>`;
+    }).join('');
+    const dji = cams.find(c => /dji|osmo|pocket/i.test(c.label || ''));
+    if (!prev && dji) sel.value = dji.deviceId;
+    else if (prev && cams.some(c => c.deviceId === prev)) sel.value = prev;
+  } catch (e) {
+    document.getElementById('visionStatus').textContent = '枚举摄像头失败：' + e.message;
+  }
+}
+
+async function startCamera() {
+  const st = document.getElementById('visionStatus');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    st.textContent = '请在电脑本机 http://127.0.0.1:18765 打开以调用摄像头。';
+    return;
+  }
+  stopCamera();
+  const deviceId = document.getElementById('cameraSelect').value;
+  const videoConstraint = deviceId
+    ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+    : { width: { ideal: 1280 }, height: { ideal: 720 } };
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+    const v = document.getElementById('camVideo');
+    v.srcObject = camStream;
+    v.style.display = 'block';
+    document.getElementById('camPlaceholder').style.display = 'none';
+    prevDiffPixels = null;
+    await refreshCameras();
+    st.textContent = '✅ 摄像头已就绪！展示物品后点击「识别画面并讲解」或按 Alt+S。';
+  } catch (e) {
+    st.textContent = '打开摄像头失败：' + e.message;
+  }
+}
+
+function stopCamera() {
+  if (autoTimer) toggleAutoNarrate();
+  if (camStream) {
+    camStream.getTracks().forEach(t => t.stop());
+    camStream = null;
+  }
+  const v = document.getElementById('camVideo');
+  if (v) { v.srcObject = null; v.style.display = 'none'; }
+  const p = document.getElementById('camPlaceholder');
+  if (p) p.style.display = 'block';
+}
+
+function computeFrameChangeScore(video) {
+  const dc = document.getElementById('diffCanvas');
+  const ctx = dc.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, 0, 0, dc.width, dc.height);
+  const data = ctx.getImageData(0, 0, dc.width, dc.height).data;
+  if (!prevDiffPixels) {
+    prevDiffPixels = new Uint8ClampedArray(data);
+    return 100;
+  }
+  let diffSum = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    diffSum += Math.abs(data[i] - prevDiffPixels[i])
+      + Math.abs(data[i+1] - prevDiffPixels[i+1])
+      + Math.abs(data[i+2] - prevDiffPixels[i+2]);
+  }
+  const avgDiff = diffSum / (dc.width * dc.height * 3);
+  if (avgDiff >= 6) prevDiffPixels = new Uint8ClampedArray(data);
+  return avgDiff;
+}
+
+function grabFrameBase64() {
+  const v = document.getElementById('camVideo');
+  if (!v || !camStream || v.videoWidth === 0) return null;
+  const c = document.getElementById('camCanvas');
+  const maxW = 960;
+  const scale = Math.min(1, maxW / v.videoWidth);
+  c.width = Math.round(v.videoWidth * scale);
+  c.height = Math.round(v.videoHeight * scale);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(v, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.82);
+}
+
+async function captureAndNarrate(autoMode = false) {
+  const st = document.getElementById('visionStatus');
+  if (visionBusy) return;
+  const img = grabFrameBase64();
+  if (!img) {
+    st.textContent = '请先点击「📷 开启摄像头预览」。';
+    return;
+  }
+  if (autoMode) {
+    const score = computeFrameChangeScore(document.getElementById('camVideo'));
+    if (score < 6) {
+      st.textContent = `自动巡检：画面基本静止（变化度 ${score.toFixed(1)}），暂不重复讲解。`;
+      return;
+    }
+  }
+  visionBusy = true;
+  const btn = document.getElementById('btnSnapNarrate');
+  btn.disabled = true;
+  const noteEl = document.getElementById('visionNoteInput');
+  const userNote = noteEl.value.trim();
+  const outTarget = document.getElementById('visionOutputTarget').value;
+  st.textContent = '🧠 Gemini 4 Neon 正在看画面构思讲解词...';
+
+  try {
+    const res = await fetch('/api/vision/narrate', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        image: img,
+        user_note: userNote,
+        auto_mode: autoMode,
+        speak_mode: outTarget === 'pc' ? 'pc' : 'none',
+      })
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '识别失败');
+    if (userNote) noteEl.value = '';
+
+    if (data.skip || !data.speech) {
+      st.textContent = `自动巡检（${data.vision_sec}s）：模型判断画面无新变化，已跳过。`;
+    } else {
+      const box = document.getElementById('visionTranscript');
+      box.style.display = 'block';
+      box.innerHTML =
+        `<div><strong>🎭 动态情绪指令</strong>：${escapeHtml(data.emotion || '使用默认情绪')}</div>` +
+        `<div style="margin-top:6px;"><strong>🗣️ 讲解词</strong>：${escapeHtml(data.speech)}</div>`;
+      st.textContent = `✅ 识别完成（${data.model} · ${data.vision_sec}s · 记忆第 ${data.memory_turns} 轮），正在情绪播报！`;
+
+      if (outTarget === 'browser') {
+        const useDyn = document.getElementById('vision_dynamic_emotion').checked;
+        const ttsBody = { text: data.speech, source: 'camera-browser' };
+        if (useDyn && data.emotion) ttsBody.qwen_instruct = data.emotion;
+        const tRes = await fetch('/api/tts', {
+          method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(ttsBody)
+        });
+        if (tRes.ok) {
+          const blob = await tRes.blob();
+          const audio = document.getElementById('audioPlayer');
+          audio.src = URL.createObjectURL(blob);
+          audio.style.display = 'block';
+          await audio.play();
+        }
+      }
+      fetchStatus();
+    }
+  } catch (e) {
+    st.textContent = '识别出错：' + e.message;
+  } finally {
+    visionBusy = false;
+    btn.disabled = false;
+  }
+}
+
+function toggleAutoNarrate() {
+  const btn = document.getElementById('btnAutoNarrate');
+  const st = document.getElementById('visionStatus');
+  if (autoTimer) {
+    clearInterval(autoTimer);
+    autoTimer = null;
+    btn.textContent = '▶ 开启自动巡检讲解';
+    btn.classList.remove('danger');
+    btn.classList.add('ok');
+    st.textContent = '已停止自动巡检。';
+    return;
+  }
+  if (!camStream) {
+    st.textContent = '请先开启摄像头预览再开启自动巡检。';
+    return;
+  }
+  const sec = Number(document.getElementById('autoIntervalSec').value) || 10;
+  btn.textContent = '⏹ 停止自动巡检';
+  btn.classList.remove('ok');
+  btn.classList.add('danger');
+  st.textContent = `✅ 自动巡检已启动（每 ${sec} 秒检测画面变化并自动讲解）。`;
+  captureAndNarrate(false);
+  autoTimer = setInterval(() => captureAndNarrate(true), sec * 1000);
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.altKey && (e.key === 's' || e.key === 'S')) {
+    e.preventDefault();
+    captureAndNarrate(false);
+  }
+});
+
 fetchStatus();
+refreshCameras();
 </script>
 </body>
 </html>

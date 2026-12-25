@@ -47,6 +47,14 @@ from speak_worker import (
 )
 from stt_engine import is_whisper_available, transcribe_audio_bytes
 from text_cleaner import VOICES, clean_text_for_speech, looks_like_non_prose
+from vision_narrator import (
+    VISION_MODELS,
+    analyze_camera_frame,
+    get_api_key_status,
+    is_genai_available,
+    reset_vision_memory,
+    save_api_key,
+)
 
 PLUGIN_DIR = REAL_PLUGIN_DIR
 SERVER_PID_PATH = os.path.join(PLUGIN_DIR, "server.pid")
@@ -262,6 +270,11 @@ async def handle_status(_request: web.Request):
             "qwen_speakers": QWEN_SPEAKERS,
             "emotion_presets": EMOTION_PRESETS,
             "qwen_status": get_qwen_status(),
+            "vision_models": VISION_MODELS,
+            "vision_status": {
+                "genai_available": is_genai_available(),
+                **get_api_key_status(),
+            },
             "models_dir": HF_HOME,
             "whisper_available": is_whisper_available(),
             "speaking": os.path.exists(PID_PATH),
@@ -297,6 +310,10 @@ async def handle_update_config(request: web.Request):
         "max_chars",
         "clipboard_min_chars",
         "clipboard_max_chars",
+        "vision_model",
+        "vision_thinking_level",
+        "vision_dynamic_emotion",
+        "vision_persona",
     }
     for k, v in body.items():
         if k in allowed_keys:
@@ -470,6 +487,82 @@ async def handle_push_clipboard(request: web.Request):
     return web.json_response({"ok": ok})
 
 
+async def handle_vision_key(request: web.Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+    save_api_key(body.get("api_key", ""))
+    return web.json_response({"ok": True, "vision_status": {"genai_available": is_genai_available(), **get_api_key_status()}})
+
+
+async def handle_vision_reset(_request: web.Request):
+    reset_vision_memory()
+    return web.json_response({"ok": True, "vision_status": {"genai_available": is_genai_available(), **get_api_key_status()}})
+
+
+async def handle_vision_narrate(request: web.Request):
+    """Receives a base64 JPEG frame from DJI Pocket 4P / webcam, runs Gemini 4 Neon, and speaks via Qwen3-TTS."""
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+
+    img_data = (body.get("image") or "").strip()
+    if not img_data:
+        return web.json_response({"ok": False, "error": "未收到摄像头画面"}, status=400)
+
+    mime_type = "image/jpeg"
+    if img_data.startswith("data:"):
+        header, _, b64_part = img_data.partition(",")
+        if ";base64" in header:
+            mime_type = header[5:].split(";")[0] or "image/jpeg"
+        img_data = b64_part
+
+    cfg = load_config()
+    model = body.get("vision_model") or cfg.get("vision_model", "gemini-4-neon")
+    thinking = body.get("vision_thinking_level") or cfg.get("vision_thinking_level", "low")
+    persona = body.get("vision_persona")
+    if persona is None:
+        persona = cfg.get("vision_persona", "")
+    user_note = (body.get("user_note") or "").strip()
+    auto_mode = bool(body.get("auto_mode", False))
+    speak_mode = body.get("speak_mode", "pc")  # "pc" | "none"
+
+    loop = asyncio.get_running_loop()
+    t0 = time.perf_counter()
+    try:
+        result = await loop.run_in_executor(
+            None,
+            analyze_camera_frame,
+            img_data,
+            mime_type,
+            model,
+            thinking,
+            persona,
+            user_note,
+            auto_mode,
+        )
+    except Exception as e:
+        log_msg(f"/api/vision/narrate error: {type(e).__name__}: {e}")
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+    vision_sec = round(time.perf_counter() - t0, 2)
+    result["vision_sec"] = vision_sec
+
+    speech = result.get("speech") or ""
+    emotion = result.get("emotion") or ""
+    use_dynamic = bool(cfg.get("vision_dynamic_emotion", True))
+
+    if not result.get("skip") and speech and speak_mode == "pc":
+        overrides = {}
+        if use_dynamic and emotion:
+            overrides["qwen_instruct"] = emotion
+        schedule_pc_speak(speech, source=f"camera({model})", overrides=overrides)
+
+    return web.json_response({"ok": True, **result})
+
+
 async def clipboard_watcher_task():
     last_seq = get_sequence_number()
     last_text = ""
@@ -542,6 +635,9 @@ def main():
     app.router.add_post("/api/tts", handle_tts_stream)
     app.router.add_post("/api/stt", handle_stt)
     app.router.add_post("/api/clipboard", handle_push_clipboard)
+    app.router.add_post("/api/vision/key", handle_vision_key)
+    app.router.add_post("/api/vision/reset", handle_vision_reset)
+    app.router.add_post("/api/vision/narrate", handle_vision_narrate)
 
     log_msg(f"Voice Hub starting on http://{host}:{port} (models_dir={HF_HOME})")
     web.run_app(app, host=host, port=port, print=None)
