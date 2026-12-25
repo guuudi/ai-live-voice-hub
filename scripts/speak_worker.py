@@ -8,12 +8,15 @@ import tempfile
 import time
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PLUGIN_DIR = os.path.dirname(SCRIPT_DIR)
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+from env_paths import REAL_PLUGIN_DIR, TMP_DIR, enforce_d_drive_paths
 from text_cleaner import clean_text_for_speech
 
+enforce_d_drive_paths()
+
+PLUGIN_DIR = REAL_PLUGIN_DIR
 CONFIG_PATH = os.path.join(PLUGIN_DIR, "config.json")
 PID_PATH = os.path.join(PLUGIN_DIR, "worker.pid")
 STATE_PATH = os.path.join(PLUGIN_DIR, "last_spoken.json")
@@ -38,10 +41,14 @@ def load_config() -> dict:
         "whisper_model": "base",
         "lan_access": True,
         "port": 18765,
+        "tts_engine": "qwen3",
         "voice": "zh-CN-XiaoyiNeural",
         "rate": "+5%",
         "volume": "+0%",
-        "max_chars": 350,
+        "qwen_model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "qwen_speaker": "Vivian",
+        "qwen_instruct": "用开心活泼、像好朋友面对面聊天一样自然的语气说，语调轻快带点笑意",
+        "max_chars": 260,
         "clipboard_min_chars": 8,
         "clipboard_max_chars": 3000,
     }
@@ -177,7 +184,13 @@ async def synthesize_bytes(text: str, voice: str, rate: str, volume: str) -> byt
     return b"".join(chunks)
 
 
-def play_mp3(mp3_path: str):
+def play_audio_file(audio_path: str):
+    ext = os.path.splitext(audio_path)[1].lower()
+    if ext == ".wav":
+        import winsound
+        winsound.PlaySound(audio_path, winsound.SND_FILENAME)
+        return
+
     winmm = ctypes.windll.winmm
     buf = ctypes.create_unicode_buffer(256)
     alias = f"agyvh_{os.getpid()}"
@@ -185,7 +198,7 @@ def play_mp3(mp3_path: str):
     def mci(cmd: str) -> int:
         return winmm.mciSendStringW(cmd, buf, 255, 0)
 
-    err = mci(f'open "{mp3_path}" type mpegvideo alias {alias}')
+    err = mci(f'open "{audio_path}" type mpegvideo alias {alias}')
     if err != 0:
         raise RuntimeError(f"mci open failed with code {err}")
     try:
@@ -196,8 +209,9 @@ def play_mp3(mp3_path: str):
         mci(f"close {alias}")
 
 
-def speak_text(text: str, cfg: dict):
-    fd, mp3_path = tempfile.mkstemp(prefix="agy_vh_", suffix=".mp3")
+def speak_text_edge(text: str, cfg: dict):
+    enforce_d_drive_paths()
+    fd, mp3_path = tempfile.mkstemp(prefix="agy_vh_", suffix=".mp3", dir=TMP_DIR)
     os.close(fd)
     try:
         asyncio.run(
@@ -210,7 +224,7 @@ def speak_text(text: str, cfg: dict):
             )
         )
         if os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 0:
-            play_mp3(mp3_path)
+            play_audio_file(mp3_path)
     finally:
         try:
             if os.path.exists(mp3_path):
@@ -225,14 +239,32 @@ def main():
         stop_previous_worker()
         return
 
+    if len(sys.argv) >= 3 and sys.argv[1] == "--play-file":
+        audio_path = sys.argv[2]
+        delete_after = len(sys.argv) >= 4 and sys.argv[3] == "--delete"
+        stop_previous_worker()
+        save_pid()
+        try:
+            if os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
+                play_audio_file(audio_path)
+        finally:
+            clear_pid()
+            if delete_after:
+                try:
+                    if os.path.exists(audio_path):
+                        os.remove(audio_path)
+                except Exception:
+                    pass
+        return
+
     if len(sys.argv) >= 3 and sys.argv[1] == "--say":
-        text = clean_text_for_speech(sys.argv[2], int(cfg.get("max_chars", 350)))
+        text = clean_text_for_speech(sys.argv[2], int(cfg.get("max_chars", 260)))
         if not text:
             return
         stop_previous_worker()
         save_pid()
         try:
-            speak_text(text, cfg)
+            speak_text_edge(text, cfg)
         finally:
             clear_pid()
         return
@@ -248,14 +280,14 @@ def main():
             step_index, raw_reply = extract_latest_reply(transcript_path)
         if not raw_reply or already_spoken(conversation_id, step_index):
             return
-        text = clean_text_for_speech(raw_reply, int(cfg.get("max_chars", 350)))
+        text = clean_text_for_speech(raw_reply, int(cfg.get("max_chars", 260)))
         if not text:
             return
         mark_spoken(conversation_id, step_index, text)
         stop_previous_worker()
         save_pid()
         try:
-            speak_text(text, cfg)
+            speak_text_edge(text, cfg)
         finally:
             clear_pid()
 

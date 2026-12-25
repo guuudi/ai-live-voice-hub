@@ -5,7 +5,12 @@ last_spoken.json
 voice_hub.log
 *.log
 
-# Python cache
+# Isolated D-drive environment, caches, and downloaded models
+.venv/
+.cache/
+models/
+
+# Python cache & temp audio
 __pycache__/
 *.py[cod]
 *.mp3

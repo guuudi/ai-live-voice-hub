@@ -7,10 +7,14 @@
   "whisper_model": "base",
   "lan_access": true,
   "port": 18765,
+  "tts_engine": "qwen3",
   "voice": "zh-CN-XiaoyiNeural",
   "rate": "+5%",
   "volume": "+0%",
-  "max_chars": 350,
+  "qwen_model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+  "qwen_speaker": "Vivian",
+  "qwen_instruct": "用开心活泼、像好朋友面对面聊天一样自然的语气说，语调轻快带点笑意",
+  "max_chars": 260,
   "clipboard_min_chars": 8,
   "clipboard_max_chars": 3000
 }

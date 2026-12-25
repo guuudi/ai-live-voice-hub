@@ -4,33 +4,57 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from aiohttp import web
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PLUGIN_DIR = os.path.dirname(SCRIPT_DIR)
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+from env_paths import (
+    HF_HOME,
+    REAL_PLUGIN_DIR,
+    TMP_DIR,
+    VENV_PYTHONW,
+    enforce_d_drive_paths,
+)
+
+enforce_d_drive_paths()
+
 from clipboard_win import get_clipboard_text, get_sequence_number, set_clipboard_text
+from qwen_tts_engine import (
+    EMOTION_PRESETS,
+    QWEN_MODELS,
+    QWEN_SPEAKERS,
+    get_qwen_status,
+    is_qwen_tts_available,
+    load_qwen_model,
+    synthesize_qwen_wav_bytes,
+    unload_qwen_model,
+)
 from speak_worker import (
     CONFIG_PATH,
-    LOG_PATH,
     PID_PATH,
+    already_spoken,
+    extract_latest_reply,
     load_config,
     log_msg,
+    mark_spoken,
     stop_previous_worker,
     synthesize_bytes,
 )
 from stt_engine import is_whisper_available, transcribe_audio_bytes
 from text_cleaner import VOICES, clean_text_for_speech, looks_like_non_prose
 
+PLUGIN_DIR = REAL_PLUGIN_DIR
 SERVER_PID_PATH = os.path.join(PLUGIN_DIR, "server.pid")
 WEB_UI_PATH = os.path.join(SCRIPT_DIR, "web_ui.html")
 WORKER_PATH = os.path.join(SCRIPT_DIR, "speak_worker.py")
 
 RECENT_HISTORY = []
 LAST_SELF_CLIPBOARD = ""
+ACTIVE_SPEAK_TASKS = set()
 
 
 def save_config(cfg: dict):
@@ -39,6 +63,8 @@ def save_config(cfg: dict):
 
 
 def find_pythonw() -> str:
+    if os.path.exists(VENV_PYTHONW):
+        return VENV_PYTHONW
     exe_dir = os.path.dirname(sys.executable)
     pythonw = os.path.join(exe_dir, "pythonw.exe")
     return pythonw if os.path.exists(pythonw) else sys.executable
@@ -67,38 +93,95 @@ def get_lan_ips() -> list:
     return ips
 
 
-def record_history(source: str, text: str):
+def record_history(source: str, engine: str, text: str):
     RECENT_HISTORY.insert(
         0,
         {
             "time": time.strftime("%H:%M:%S"),
-            "source": source,
+            "source": f"{source} · {engine}",
             "preview": text[:160],
         },
     )
     del RECENT_HISTORY[15:]
 
 
-def launch_pc_speak(text: str, source: str = "manual"):
-    cfg = load_config()
-    cleaned = clean_text_for_speech(text, int(cfg.get("max_chars", 350)))
-    if not cleaned:
-        return ""
-    record_history(source, cleaned)
+def spawn_play_file(audio_path: str, delete_after: bool = True):
     creationflags = (
         getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
+    args = [find_pythonw(), WORKER_PATH, "--play-file", audio_path]
+    if delete_after:
+        args.append("--delete")
     subprocess.Popen(
-        [find_pythonw(), WORKER_PATH, "--say", cleaned],
+        args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         close_fds=True,
         creationflags=creationflags,
     )
-    return cleaned
+
+
+async def synthesize_audio_auto(text: str, cfg: dict, overrides: dict = None):
+    """Returns (audio_bytes, mime_type, file_ext, engine_used)."""
+    overrides = overrides or {}
+    engine = overrides.get("tts_engine") or cfg.get("tts_engine", "qwen3")
+
+    if engine == "qwen3" and is_qwen_tts_available():
+        model_id = overrides.get("qwen_model") or cfg.get("qwen_model", "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice")
+        speaker = overrides.get("qwen_speaker") or cfg.get("qwen_speaker", "Vivian")
+        instruct = overrides.get("qwen_instruct")
+        if instruct is None:
+            instruct = cfg.get("qwen_instruct", "")
+        loop = asyncio.get_running_loop()
+        try:
+            wav_bytes = await loop.run_in_executor(
+                None,
+                synthesize_qwen_wav_bytes,
+                text,
+                model_id,
+                speaker,
+                instruct,
+                "Chinese",
+            )
+            return wav_bytes, "audio/wav", ".wav", f"Qwen3({speaker})"
+        except Exception as e:
+            log_msg(f"Qwen3-TTS error, falling back to Edge-TTS: {type(e).__name__}: {e}")
+
+    voice = overrides.get("voice") or cfg.get("voice", "zh-CN-XiaoyiNeural")
+    rate = overrides.get("rate") or cfg.get("rate", "+5%")
+    volume = overrides.get("volume") or cfg.get("volume", "+0%")
+    mp3_bytes = await synthesize_bytes(text, voice=voice, rate=rate, volume=volume)
+    return mp3_bytes, "audio/mpeg", ".mp3", f"Edge({voice})"
+
+
+async def speak_on_pc_async(text: str, source: str = "manual", overrides: dict = None):
+    cfg = load_config()
+    cleaned = clean_text_for_speech(text, int(cfg.get("max_chars", 260)))
+    if not cleaned:
+        return ""
+    try:
+        audio_bytes, _mime, ext, engine_used = await synthesize_audio_auto(cleaned, cfg, overrides)
+        if not audio_bytes:
+            return ""
+        record_history(source, engine_used, cleaned)
+        fd, tmp_audio = tempfile.mkstemp(prefix="agy_play_", suffix=ext, dir=TMP_DIR)
+        os.close(fd)
+        with open(tmp_audio, "wb") as f:
+            f.write(audio_bytes)
+        spawn_play_file(tmp_audio, delete_after=True)
+        return cleaned
+    except Exception as e:
+        log_msg(f"speak_on_pc_async error: {type(e).__name__}: {e}")
+        return ""
+
+
+def schedule_pc_speak(text: str, source: str = "manual", overrides: dict = None):
+    task = asyncio.create_task(speak_on_pc_async(text, source=source, overrides=overrides))
+    ACTIVE_SPEAK_TASKS.add(task)
+    task.add_done_callback(ACTIVE_SPEAK_TASKS.discard)
 
 
 @web.middleware
@@ -129,6 +212,11 @@ async def handle_status(_request: web.Request):
             "ok": True,
             "config": cfg,
             "voices": VOICES,
+            "qwen_models": QWEN_MODELS,
+            "qwen_speakers": QWEN_SPEAKERS,
+            "emotion_presets": EMOTION_PRESETS,
+            "qwen_status": get_qwen_status(),
+            "models_dir": HF_HOME,
             "whisper_available": is_whisper_available(),
             "speaking": os.path.exists(PID_PATH),
             "local_url": f"http://127.0.0.1:{port}",
@@ -153,9 +241,13 @@ async def handle_update_config(request: web.Request):
         "stt_backend",
         "whisper_model",
         "lan_access",
+        "tts_engine",
         "voice",
         "rate",
         "volume",
+        "qwen_model",
+        "qwen_speaker",
+        "qwen_instruct",
         "max_chars",
         "clipboard_min_chars",
         "clipboard_max_chars",
@@ -165,6 +257,28 @@ async def handle_update_config(request: web.Request):
             cfg[k] = v
     save_config(cfg)
     return web.json_response({"ok": True, "config": cfg})
+
+
+async def handle_qwen_load(request: web.Request):
+    cfg = load_config()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    model_id = body.get("qwen_model") or cfg.get("qwen_model", "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice")
+    loop = asyncio.get_running_loop()
+    try:
+        await loop.run_in_executor(None, load_qwen_model, model_id)
+        return web.json_response({"ok": True, "qwen_status": get_qwen_status()})
+    except Exception as e:
+        log_msg(f"/api/qwen/load error: {type(e).__name__}: {e}")
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+
+async def handle_qwen_unload(_request: web.Request):
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, unload_qwen_model)
+    return web.json_response({"ok": True, "qwen_status": get_qwen_status()})
 
 
 async def handle_speak(request: web.Request):
@@ -177,10 +291,45 @@ async def handle_speak(request: web.Request):
     source = (body.get("source") or "manual").strip()
     cfg = load_config()
     if source == "web_extension" and not cfg.get("web_extension_speak", True):
-        return web.json_response({"ok": True, "skipped": True, "reason": "web_extension_speak disabled"})
+        return web.json_response({"ok": True, "skipped": True})
 
-    cleaned = launch_pc_speak(text, source=source)
-    return web.json_response({"ok": True, "spoken": cleaned})
+    schedule_pc_speak(text, source=source, overrides=body)
+    return web.json_response({"ok": True, "queued": True})
+
+
+async def handle_speak_transcript(request: web.Request):
+    """Called by stop_hook.py so local Antigravity replies use the warm GPU Qwen3-TTS model."""
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False}, status=400)
+
+    cfg = load_config()
+    if not cfg.get("auto_speak_local", True):
+        return web.json_response({"ok": True, "skipped": True})
+
+    transcript_path = body.get("transcript_path") or ""
+    conversation_id = body.get("conversation_id") or ""
+    if not transcript_path:
+        return web.json_response({"ok": True, "skipped": True})
+
+    async def _process():
+        step_index, raw_reply = extract_latest_reply(transcript_path)
+        if not raw_reply:
+            await asyncio.sleep(0.35)
+            step_index, raw_reply = extract_latest_reply(transcript_path)
+        if not raw_reply or already_spoken(conversation_id, step_index):
+            return
+        cleaned = clean_text_for_speech(raw_reply, int(cfg.get("max_chars", 260)))
+        if not cleaned:
+            return
+        mark_spoken(conversation_id, step_index, cleaned)
+        await speak_on_pc_async(cleaned, source="local")
+
+    task = asyncio.create_task(_process())
+    ACTIVE_SPEAK_TASKS.add(task)
+    task.add_done_callback(ACTIVE_SPEAK_TASKS.discard)
+    return web.json_response({"ok": True, "queued": True})
 
 
 async def handle_stop(_request: web.Request):
@@ -189,7 +338,7 @@ async def handle_stop(_request: web.Request):
 
 
 async def handle_tts_stream(request: web.Request):
-    """Synthesizes Edge-TTS MP3 and streams it directly (so Android phone / browser can play locally)."""
+    """Synthesizes audio (Qwen3-TTS WAV or Edge-TTS MP3) and streams it directly to Android/browser."""
     try:
         body = await request.json()
     except Exception:
@@ -201,25 +350,20 @@ async def handle_tts_stream(request: web.Request):
     if source == "web_extension" and not cfg.get("web_extension_speak", True):
         return web.Response(status=204)
 
-    cleaned = clean_text_for_speech(text, int(cfg.get("max_chars", 350)))
+    cleaned = clean_text_for_speech(text, int(cfg.get("max_chars", 260)))
     if not cleaned:
         return web.json_response({"ok": False, "error": "Empty text after cleaning"}, status=400)
 
-    voice = body.get("voice") or cfg.get("voice", "zh-CN-XiaoyiNeural")
-    rate = body.get("rate") or cfg.get("rate", "+5%")
-    volume = body.get("volume") or cfg.get("volume", "+0%")
-    record_history(source, cleaned)
-
     try:
-        mp3_data = await synthesize_bytes(cleaned, voice=voice, rate=rate, volume=volume)
-        return web.Response(body=mp3_data, content_type="audio/mpeg")
+        audio_bytes, mime_type, _ext, engine_used = await synthesize_audio_auto(cleaned, cfg, body)
+        record_history(source, engine_used, cleaned)
+        return web.Response(body=audio_bytes, content_type=mime_type)
     except Exception as e:
-        log_msg(f"/api/tts error: {e}")
+        log_msg(f"/api/tts error: {type(e).__name__}: {e}")
         return web.json_response({"ok": False, "error": str(e)}, status=500)
 
 
 async def handle_stt(request: web.Request):
-    """Offline local Whisper transcription for PC or Android uploaded audio."""
     cfg = load_config()
     if not cfg.get("stt_enabled", True):
         return web.json_response({"ok": False, "error": "语音识别功能已关闭"}, status=403)
@@ -303,7 +447,7 @@ async def clipboard_watcher_task():
             if looks_like_non_prose(txt):
                 continue
             last_text = txt
-            launch_pc_speak(txt, source="clipboard")
+            schedule_pc_speak(txt, source="clipboard")
         except Exception as e:
             log_msg(f"clipboard_watcher error: {e}")
 
@@ -330,6 +474,7 @@ async def on_cleanup(app: web.Application):
 
 
 def main():
+    enforce_d_drive_paths()
     cfg = load_config()
     host = "0.0.0.0" if cfg.get("lan_access", True) else "127.0.0.1"
     port = int(cfg.get("port", 18765))
@@ -343,13 +488,16 @@ def main():
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/status", handle_status)
     app.router.add_post("/api/config", handle_update_config)
+    app.router.add_post("/api/qwen/load", handle_qwen_load)
+    app.router.add_post("/api/qwen/unload", handle_qwen_unload)
     app.router.add_post("/api/speak", handle_speak)
+    app.router.add_post("/api/speak_transcript", handle_speak_transcript)
     app.router.add_post("/api/stop", handle_stop)
     app.router.add_post("/api/tts", handle_tts_stream)
     app.router.add_post("/api/stt", handle_stt)
     app.router.add_post("/api/clipboard", handle_push_clipboard)
 
-    log_msg(f"Voice Hub starting on http://{host}:{port}")
+    log_msg(f"Voice Hub starting on http://{host}:{port} (models_dir={HF_HOME})")
     web.run_app(app, host=host, port=port, print=None)
 
 
