@@ -5,13 +5,13 @@ description: Control the Antigravity Voice Hub plugin — manage feature toggles
 
 # Antigravity Voice Hub Skill
 
-The `voice-hub` plugin lives at `C:\Users\AA\.gemini\config\plugins\voice-hub`.
+The `voice-hub` plugin repository lives at `D:\Gemini\voice-hub` (linked into Antigravity via Directory Junction at `C:\Users\AA\.gemini\config\plugins\voice-hub`).
 
 ## Key Files
 
-- Settings & toggles: `C:\Users\AA\.gemini\config\plugins\voice-hub\config.json`
-- Server script: `C:\Users\AA\.gemini\config\plugins\voice-hub\scripts\voice_hub_server.py`
-- Direct speaker worker: `C:\Users\AA\.gemini\config\plugins\voice-hub\scripts\speak_worker.py`
+- Settings & toggles: `D:\Gemini\voice-hub\config.json`
+- Server script: `D:\Gemini\voice-hub\scripts\voice_hub_server.py`
+- Direct speaker worker: `D:\Gemini\voice-hub\scripts\speak_worker.py`
 - Start / Stop scripts: `scripts\start_hub.bat`, `scripts\stop_hub.bat`
 - Optional browser extension for `antigravity.google.com`: `web-extension\`
 
