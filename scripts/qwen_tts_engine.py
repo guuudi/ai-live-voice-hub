@@ -131,17 +131,22 @@ def synthesize_qwen_wav_bytes(
     language: str = "Chinese",
 ) -> bytes:
     import soundfile as sf
+    import torch
 
     model = load_qwen_model(model_id)
+    # 12Hz audio ~= 3 tokens/Chinese char; cap max_new_tokens generously to prevent runaway EOS loops
+    max_tokens = min(650, max(120, len(text) * 6))
     with _lock:
         kwargs = {
             "text": text,
             "language": language,
             "speaker": speaker,
+            "max_new_tokens": max_tokens,
         }
         if instruct and instruct.strip():
             kwargs["instruct"] = instruct.strip()
-        wavs, sr = model.generate_custom_voice(**kwargs)
+        with torch.inference_mode():
+            wavs, sr = model.generate_custom_voice(**kwargs)
 
     buf = io.BytesIO()
     sf.write(buf, wavs[0], sr, format="WAV")

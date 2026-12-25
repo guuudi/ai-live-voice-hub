@@ -14,7 +14,7 @@
   "qwen_model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
   "qwen_speaker": "Vivian",
   "qwen_instruct": "用开心活泼、像好朋友面对面聊天一样自然的语气说，语调轻快带点笑意",
-  "max_chars": 260,
+  "max_chars": 140,
   "clipboard_min_chars": 8,
   "clipboard_max_chars": 3000
 }

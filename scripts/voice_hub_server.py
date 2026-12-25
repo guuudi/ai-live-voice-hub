@@ -55,6 +55,7 @@ WORKER_PATH = os.path.join(SCRIPT_DIR, "speak_worker.py")
 RECENT_HISTORY = []
 LAST_SELF_CLIPBOARD = ""
 ACTIVE_SPEAK_TASKS = set()
+SPEAK_EPOCH = 0
 
 
 def save_config(cfg: dict):
@@ -157,14 +158,16 @@ async def synthesize_audio_auto(text: str, cfg: dict, overrides: dict = None):
     return mp3_bytes, "audio/mpeg", ".mp3", f"Edge({voice})"
 
 
-async def speak_on_pc_async(text: str, source: str = "manual", overrides: dict = None):
+async def speak_on_pc_async(text: str, source: str = "manual", overrides: dict = None, my_epoch: int = 0):
     cfg = load_config()
-    cleaned = clean_text_for_speech(text, int(cfg.get("max_chars", 260)))
+    cleaned = clean_text_for_speech(text, int(cfg.get("max_chars", 140)))
     if not cleaned:
+        return ""
+    if my_epoch and my_epoch != SPEAK_EPOCH:
         return ""
     try:
         audio_bytes, _mime, ext, engine_used = await synthesize_audio_auto(cleaned, cfg, overrides)
-        if not audio_bytes:
+        if not audio_bytes or (my_epoch and my_epoch != SPEAK_EPOCH):
             return ""
         record_history(source, engine_used, cleaned)
         fd, tmp_audio = tempfile.mkstemp(prefix="agy_play_", suffix=ext, dir=TMP_DIR)
@@ -179,7 +182,10 @@ async def speak_on_pc_async(text: str, source: str = "manual", overrides: dict =
 
 
 def schedule_pc_speak(text: str, source: str = "manual", overrides: dict = None):
-    task = asyncio.create_task(speak_on_pc_async(text, source=source, overrides=overrides))
+    global SPEAK_EPOCH
+    SPEAK_EPOCH += 1
+    my_epoch = SPEAK_EPOCH
+    task = asyncio.create_task(speak_on_pc_async(text, source=source, overrides=overrides, my_epoch=my_epoch))
     ACTIVE_SPEAK_TASKS.add(task)
     task.add_done_callback(ACTIVE_SPEAK_TASKS.discard)
 
@@ -320,11 +326,11 @@ async def handle_speak_transcript(request: web.Request):
             step_index, raw_reply = extract_latest_reply(transcript_path)
         if not raw_reply or already_spoken(conversation_id, step_index):
             return
-        cleaned = clean_text_for_speech(raw_reply, int(cfg.get("max_chars", 260)))
+        cleaned = clean_text_for_speech(raw_reply, int(cfg.get("max_chars", 140)))
         if not cleaned:
             return
         mark_spoken(conversation_id, step_index, cleaned)
-        await speak_on_pc_async(cleaned, source="local")
+        schedule_pc_speak(cleaned, source="local")
 
     task = asyncio.create_task(_process())
     ACTIVE_SPEAK_TASKS.add(task)
