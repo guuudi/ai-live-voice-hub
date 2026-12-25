@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>Antigravity 语音中心</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent2: #8b5cf6;
+      --danger: #ef4444;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .header {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      background: linear-gradient(135deg, rgba(37,99,235,0.22), rgba(124,58,237,0.22));
+      border: 1px solid var(--border); border-radius: 16px; padding: 16px 18px;
+    }
+    .header h1 { margin: 0; font-size: 20px; }
+    .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px 18px;
+    }
+    .card h2 { margin: 0 0 12px 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+    .toggle-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 0; border-bottom: 1px solid rgba(51,65,85,0.6);
+    }
+    .toggle-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .toggle-info .title { font-weight: 600; font-size: 14px; }
+    .toggle-info .desc { font-size: 12px; color: var(--muted); }
+    .switch { position: relative; display: inline-block; width: 46px; height: 26px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; cursor: pointer; inset: 0; background: #475569;
+      transition: .2s; border-radius: 26px;
+    }
+    .slider:before {
+      position: absolute; content: ""; height: 20px; width: 20px; left: 3px; bottom: 3px;
+      background: #fff; transition: .2s; border-radius: 50%;
+    }
+    input:checked + .slider { background: var(--accent); }
+    input:checked + .slider:before { transform: translateX(20px); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+    select, input[type="number"], textarea {
+      background: #0f172a; color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; font-size: 14px; font-family: inherit;
+    }
+    textarea { width: 100%; min-height: 86px; resize: vertical; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+    button, .file-btn {
+      border: none; border-radius: 10px; padding: 10px 14px; font-size: 14px; font-weight: 600;
+      cursor: pointer; color: #fff; background: var(--accent); transition: opacity .15s;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    button:hover, .file-btn:hover { opacity: 0.9; }
+    button.secondary { background: #334155; }
+    button.purple { background: var(--accent2); }
+    button.danger { background: var(--danger); }
+    button.ok { background: var(--ok); color: #052e16; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .badge {
+      display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 12px;
+      background: rgba(59,130,246,0.2); color: #93c5fd;
+    }
+    .status-line { font-size: 13px; color: #93c5fd; margin-top: 8px; min-height: 20px; }
+    .lan-box {
+      background: #0f172a; border: 1px dashed var(--border); border-radius: 10px;
+      padding: 10px 12px; font-size: 13px; margin-top: 8px; word-break: break-all;
+    }
+    .history-item {
+      font-size: 13px; padding: 8px 0; border-bottom: 1px solid rgba(51,65,85,0.5);
+      color: var(--muted);
+    }
+    .history-item strong { color: var(--text); }
+    audio { width: 100%; margin-top: 10px; display: none; }
+    input[type="file"].hidden { display: none; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div>
+      <h1>🎙️ Antigravity 语音中心</h1>
+      <div class="sub">桌面端 & 安卓手机通用 · Edge-TTS 播报 + 本地离线 Whisper 语音识别</div>
+    </div>
+    <button class="danger" onclick="stopAllAudio()">⏹ 停止播报</button>
+  </div>
+
+  <!-- Feature Toggles -->
+  <div class="card">
+    <h2>⚙️ 功能开关选择</h2>
+    <div class="toggle-row">
+      <div class="toggle-info">
+        <div class="title">1. 本地对话自动朗读（桌面端）</div>
+        <div class="desc">Antigravity 本地对话回复结束后自动用选定音色念出来（Stop Hook 触发）</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="auto_speak_local" onchange="saveToggle(this)"><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div class="toggle-info">
+        <div class="title">2. 云端/桌面剪贴板自动朗读</div>
+        <div class="desc">在 Antigravity 桌面端看云端对话时，点复制（Ctrl+C）即自动在电脑朗读（已过滤代码与短链接）</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="clipboard_speak" onchange="saveToggle(this)"><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div class="toggle-info">
+        <div class="title">3. 网页端云端对话自动朗读</div>
+        <div class="desc">配合浏览器扩展在 antigravity.google.com 自动识别并朗读新回复</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="web_extension_speak" onchange="saveToggle(this)"><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div class="toggle-info">
+        <div class="title">4. 本地语音识别输入（STT）</div>
+        <div class="desc">启用本机离线 Whisper + 浏览器语音转文字（支持一键推送到电脑剪贴板）</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="stt_enabled" onchange="saveToggle(this)"><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div class="toggle-info">
+        <div class="title">5. 安卓手机局域网连接</div>
+        <div class="desc">允许同一 Wi-Fi 下的安卓手机打开本页面控制开关、手机出声或语音输入（改动后重启服务生效）</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="lan_access" onchange="saveToggle(this)"><span class="slider"></span></label>
+    </div>
+    <div class="lan-box" id="lanInfo">正在获取访问地址...</div>
+  </div>
+
+  <!-- Voice & STT Settings -->
+  <div class="card">
+    <h2>🔊 音色与识别参数</h2>
+    <div class="grid">
+      <label class="field">播报音色
+        <select id="voice" onchange="saveSettings()"></select>
+      </label>
+      <label class="field">语速
+        <select id="rate" onchange="saveSettings()">
+          <option value="-20%">慢速 (-20%)</option>
+          <option value="-10%">稍慢 (-10%)</option>
+          <option value="+0%">标准 (0%)</option>
+          <option value="+5%">自然偏快 (+5%)</option>
+          <option value="+15%">较快 (+15%)</option>
+          <option value="+25%">快速 (+25%)</option>
+        </select>
+      </label>
+      <label class="field">单次最大朗读字数
+        <input type="number" id="max_chars" min="50" max="2000" step="50" onchange="saveSettings()" />
+      </label>
+      <label class="field">离线 Whisper 模型
+        <select id="whisper_model" onchange="saveSettings()">
+          <option value="tiny">tiny（最快，约 75MB）</option>
+          <option value="base">base（均衡推荐，约 140MB）</option>
+          <option value="small">small（中文更准，约 460MB）</option>
+        </select>
+      </label>
+    </div>
+    <div class="btn-row">
+      <button onclick="testVoiceLocal()">📱 在当前设备试音</button>
+      <button class="secondary" onclick="testVoicePC()">🖥️ 在电脑扬声器试音</button>
+    </div>
+    <div class="status-line" id="cfgStatus"></div>
+  </div>
+
+  <!-- Manual / Cloud Reply Player -->
+  <div class="card">
+    <h2>📢 云端/任意对话朗读（支持安卓手机直接出声）</h2>
+    <textarea id="speakInput" placeholder="在手机或电脑上复制云端对话内容粘贴到这里，点下面按钮即可用晓伊声音朗读..."></textarea>
+    <div class="btn-row">
+      <button onclick="playOnThisDevice()">📱 在当前设备（手机/本机浏览器）朗读</button>
+      <button class="secondary" onclick="playOnPC()">🖥️ 发给电脑扬声器朗读</button>
+      <button class="secondary" onclick="pasteToSpeak()">📋 粘贴并朗读</button>
+    </div>
+    <audio id="audioPlayer" controls></audio>
+    <div class="status-line" id="speakStatus"></div>
+  </div>
+
+  <!-- Speech-to-Text Input -->
+  <div class="card">
+    <h2>🎤 语音识别转文字（桌面 & 安卓）</h2>
+    <div class="sub" style="margin-bottom:10px;">
+      支持两种模式：<strong>本机离线 Whisper</strong>（首次使用会自动下载所选模型，纯离线识别）或 <strong>浏览器实时语音识别</strong>。
+    </div>
+    <div class="btn-row">
+      <button class="purple" id="btnRecWhisper" onclick="toggleWhisperRecord()">🎙️ 开始录音（离线 Whisper）</button>
+      <label class="file-btn secondary" for="androidMicFile">📱 安卓录音/选音频（免 HTTPS 离线识别）</label>
+      <input class="hidden" type="file" id="androidMicFile" accept="audio/*" capture="microphone" onchange="uploadAudioFile(this)" />
+      <button class="secondary" id="btnBrowserStt" onclick="toggleBrowserStt()">🌐 浏览器实时语音识别</button>
+    </div>
+    <textarea id="sttOutput" style="margin-top:12px;" placeholder="识别出来的文字会显示在这里..."></textarea>
+    <div class="btn-row">
+      <button class="ok" onclick="copySttLocal()">📋 复制到本机剪贴板</button>
+      <button class="secondary" onclick="pushSttToPC()">🖥️ 推送到电脑剪贴板（手机说完电脑直接 Ctrl+V）</button>
+    </div>
+    <div class="status-line" id="sttStatus"></div>
+  </div>
+
+  <!-- Recent Spoken History -->
+  <div class="card">
+    <h2>🕒 最近播报记录</h2>
+    <div id="historyList" class="sub">暂无记录</div>
+  </div>
+</div>
+
+<script>
+let mediaRecorder = null;
+let audioChunks = [];
+let browserRec = null;
+let browserRecActive = false;
+
+async function fetchStatus() {
+  try {
+    const res = await fetch('/api/status');
+    const data = await res.json();
+    const cfg = data.config;
+
+    for (const k of ['auto_speak_local', 'clipboard_speak', 'web_extension_speak', 'stt_enabled', 'lan_access']) {
+      const el = document.getElementById(k);
+      if (el) el.checked = !!cfg[k];
+    }
+
+    const voiceSel = document.getElementById('voice');
+    voiceSel.innerHTML = data.voices.map(v => `<option value="${v.id}">${v.label}</option>`).join('');
+    voiceSel.value = cfg.voice || 'zh-CN-XiaoyiNeural';
+    document.getElementById('rate').value = cfg.rate || '+5%';
+    document.getElementById('max_chars').value = cfg.max_chars || 350;
+    document.getElementById('whisper_model').value = cfg.whisper_model || 'base';
+
+    const lanBox = document.getElementById('lanInfo');
+    const lanLines = (data.lan_urls || []).map(u => `<strong>${u}</strong>`).join(' / ');
+    lanBox.innerHTML =
+      `💻 本机地址：<strong>${data.local_url}</strong><br>` +
+      `📱 安卓手机（同一 Wi-Fi）打开：${lanLines || '未检测到局域网 IP'}<br>` +
+      `🧠 本地离线 Whisper 状态：${data.whisper_available ? '<span class="badge">已就绪</span>' : '<span class="badge">未安装</span>'}`;
+
+    const hEl = document.getElementById('historyList');
+    if (data.history && data.history.length) {
+      hEl.innerHTML = data.history.map(h =>
+        `<div class="history-item">[${h.time}] <strong>${h.source}</strong>：${escapeHtml(h.preview)}</div>`
+      ).join('');
+    }
+  } catch (e) {
+    document.getElementById('cfgStatus').textContent = '连接语音中心失败：' + e.message;
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function saveToggle(el) {
+  const payload = {};
+  payload[el.id] = el.checked;
+  const res = await fetch('/api/config', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  document.getElementById('cfgStatus').textContent = data.ok ? `已保存开关：${el.id} = ${el.checked ? '开启' : '关闭'}` : '保存失败';
+}
+
+async function saveSettings() {
+  const payload = {
+    voice: document.getElementById('voice').value,
+    rate: document.getElementById('rate').value,
+    max_chars: Number(document.getElementById('max_chars').value) || 350,
+    whisper_model: document.getElementById('whisper_model').value,
+  };
+  const res = await fetch('/api/config', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  document.getElementById('cfgStatus').textContent = data.ok ? '参数已实时生效！' : '保存失败';
+}
+
+async function stopAllAudio() {
+  const audio = document.getElementById('audioPlayer');
+  audio.pause();
+  audio.currentTime = 0;
+  await fetch('/api/stop', { method: 'POST' });
+  document.getElementById('speakStatus').textContent = '已停止当前播报。';
+}
+
+async function playTextOnBrowser(text, source='mobile') {
+  const st = document.getElementById('speakStatus');
+  if (!text.trim()) { st.textContent = '请先输入或粘贴文本。'; return; }
+  st.textContent = '正在合成语音...';
+  try {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ text, source })
+    });
+    if (!res.ok) throw new Error('合成失败 ' + res.status);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const audio = document.getElementById('audioPlayer');
+    audio.src = url;
+    audio.style.display = 'block';
+    await audio.play();
+    st.textContent = '正在当前设备播放...';
+    fetchStatus();
+  } catch (e) {
+    st.textContent = '播放失败：' + e.message;
+  }
+}
+
+async function playTextOnPC(text, source='manual') {
+  const st = document.getElementById('speakStatus');
+  if (!text.trim()) { st.textContent = '请先输入或粘贴文本。'; return; }
+  st.textContent = '已发送到电脑扬声器...';
+  await fetch('/api/speak', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ text, source })
+  });
+  st.textContent = '电脑正在朗读！';
+  setTimeout(fetchStatus, 500);
+}
+
+function testVoiceLocal() {
+  playTextOnBrowser('你好，我是 Antigravity 语音中心，现在正在你的当前设备上试播语音！', 'test-local');
+}
+function testVoicePC() {
+  playTextOnPC('你好，我是 Antigravity 语音中心，现在正在电脑扬声器上试播语音！', 'test-pc');
+}
+function playOnThisDevice() {
+  playTextOnBrowser(document.getElementById('speakInput').value, 'mobile');
+}
+function playOnPC() {
+  playTextOnPC(document.getElementById('speakInput').value, 'manual');
+}
+async function pasteToSpeak() {
+  try {
+    const txt = await navigator.clipboard.readText();
+    document.getElementById('speakInput').value = txt;
+    playTextOnBrowser(txt, 'mobile-paste');
+  } catch (e) {
+    document.getElementById('speakStatus').textContent = '浏览器限制自动读取剪贴板，请手动长按粘贴到上方输入框。';
+  }
+}
+
+async function toggleWhisperRecord() {
+  const btn = document.getElementById('btnRecWhisper');
+  const st = document.getElementById('sttStatus');
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    mediaRecorder.stop();
+    btn.textContent = '🎙️ 开始录音（离线 Whisper）';
+    btn.classList.remove('danger');
+    btn.classList.add('purple');
+    st.textContent = '录音结束，正在本机离线转写中...';
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    st.textContent = '当前页面为非 HTTPS 局域网地址，安卓浏览器请点击旁边「📱 安卓录音/选音频」按钮直接录音！';
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+    mediaRecorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+      await sendAudioToWhisper(blob, 'recording.webm');
+    };
+    mediaRecorder.start();
+    btn.textContent = '⏹ 停止录音并识别';
+    btn.classList.remove('purple');
+    btn.classList.add('danger');
+    st.textContent = '正在录音，请对着麦克风说话...';
+  } catch (e) {
+    st.textContent = '无法打开麦克风：' + e.message + '（安卓端请点「📱 安卓录音/选音频」）';
+  }
+}
+
+async function uploadAudioFile(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  await sendAudioToWhisper(file, file.name || 'android.m4a');
+  input.value = '';
+}
+
+async function sendAudioToWhisper(blob, filename) {
+  const st = document.getElementById('sttStatus');
+  st.textContent = '正在调用本机离线 Whisper 识别（首次使用会自动下载模型，请稍等）...';
+  const fd = new FormData();
+  fd.append('audio', blob, filename);
+  try {
+    const res = await fetch('/api/stt', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '识别失败');
+    document.getElementById('sttOutput').value = data.text || '';
+    st.textContent = data.text ? '✅ 离线识别完成！' : '未识别到有效语音，请重试。';
+  } catch (e) {
+    st.textContent = '识别失败：' + e.message;
+  }
+}
+
+function toggleBrowserStt() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const st = document.getElementById('sttStatus');
+  const btn = document.getElementById('btnBrowserStt');
+  if (!SpeechRecognition) {
+    st.textContent = '当前浏览器不支持 Web Speech API，请使用旁边的离线 Whisper 录音。';
+    return;
+  }
+  if (browserRecActive && browserRec) {
+    browserRec.stop();
+    return;
+  }
+  browserRec = new SpeechRecognition();
+  browserRec.lang = 'zh-CN';
+  browserRec.continuous = true;
+  browserRec.interimResults = true;
+  browserRec.onstart = () => {
+    browserRecActive = true;
+    btn.textContent = '⏹ 停止实时识别';
+    st.textContent = '正在实时听写，请说话...';
+  };
+  browserRec.onresult = (event) => {
+    let text = '';
+    for (let i = 0; i < event.results.length; i++) {
+      text += event.results[i][0].transcript;
+    }
+    document.getElementById('sttOutput').value = text;
+  };
+  browserRec.onerror = (e) => { st.textContent = '浏览器识别提示：' + e.error; };
+  browserRec.onend = () => {
+    browserRecActive = false;
+    btn.textContent = '🌐 浏览器实时语音识别';
+    st.textContent = '实时识别已结束。';
+  };
+  browserRec.start();
+}
+
+async function copySttLocal() {
+  const txt = document.getElementById('sttOutput').value.trim();
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    document.getElementById('sttStatus').textContent = '✅ 已复制到当前设备剪贴板！';
+  } catch (e) {
+    const el = document.getElementById('sttOutput');
+    el.select(); document.execCommand('copy');
+    document.getElementById('sttStatus').textContent = '✅ 已复制！';
+  }
+}
+
+async function pushSttToPC() {
+  const txt = document.getElementById('sttOutput').value.trim();
+  if (!txt) return;
+  const res = await fetch('/api/clipboard', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ text: txt })
+  });
+  const data = await res.json();
+  document.getElementById('sttStatus').textContent = data.ok ? '✅ 已推送到电脑剪贴板，去 Antigravity 直接 Ctrl+V 即可！' : '推送失败';
+}
+
+fetchStatus();
+</script>
+</body>
+</html>

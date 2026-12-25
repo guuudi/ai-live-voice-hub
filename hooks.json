@@ -1,0 +1,12 @@
+{
+  "voice-hub-stop-speak": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "\"C:\\Users\\AA\\AppData\\Local\\Programs\\Python\\Python312\\python.exe\" \"scripts\\stop_hook.py\"",
+        "timeout": 10
+      }
+    ]
+  }
+}

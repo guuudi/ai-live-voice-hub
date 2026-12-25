@@ -1,0 +1,16 @@
+{
+  "auto_speak_local": true,
+  "clipboard_speak": false,
+  "web_extension_speak": true,
+  "stt_enabled": true,
+  "stt_backend": "whisper",
+  "whisper_model": "base",
+  "lan_access": true,
+  "port": 18765,
+  "voice": "zh-CN-XiaoyiNeural",
+  "rate": "+5%",
+  "volume": "+0%",
+  "max_chars": 350,
+  "clipboard_min_chars": 8,
+  "clipboard_max_chars": 3000
+}

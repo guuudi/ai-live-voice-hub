@@ -1,0 +1,13 @@
+# Runtime state & logs
+server.pid
+worker.pid
+last_spoken.json
+voice_hub.log
+*.log
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.mp3
+*.wav
+*.webm

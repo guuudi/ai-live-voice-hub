@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Antigravity Voice Hub 网页伴侣",
+  "version": "1.0.0",
+  "description": "在 antigravity.google.com 自动识别云端/远程 AI 新回复，并通过本机 Antigravity Voice Hub 用 Edge-TTS 朗读。",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://antigravity.google.com/*",
+    "https://antigravity.google/*",
+    "http://127.0.0.1:18765/*",
+    "http://192.168.*.*:18765/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://antigravity.google.com/*",
+        "https://antigravity.google/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
