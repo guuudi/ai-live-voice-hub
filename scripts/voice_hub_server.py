@@ -7,7 +7,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import winsound
 from aiohttp import web
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -73,6 +75,8 @@ LAST_SELF_CLIPBOARD = ""
 ACTIVE_SPEAK_TASKS = set()
 SPEAK_EPOCH = 0
 LAST_WINDOW_DIFF_THUMB = {}
+_INPROC_SPEAKING = False
+_PLAY_LOCK = threading.Lock()
 
 
 def save_config(cfg: dict):
@@ -175,6 +179,27 @@ async def synthesize_audio_auto(text: str, cfg: dict, overrides: dict = None):
     return mp3_bytes, "audio/mpeg", ".mp3", f"Edge({voice})"
 
 
+def stop_all_pc_audio():
+    """Instantly stops both in-memory WAV playback and any external MP3 worker."""
+    global _INPROC_SPEAKING
+    try:
+        winsound.PlaySound(None, winsound.SND_PURGE)
+    except Exception:
+        pass
+    _INPROC_SPEAKING = False
+    stop_previous_worker()
+
+
+def _play_wav_bytes_blocking(wav_bytes: bytes):
+    global _INPROC_SPEAKING
+    with _PLAY_LOCK:
+        _INPROC_SPEAKING = True
+        try:
+            winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+        finally:
+            _INPROC_SPEAKING = False
+
+
 async def speak_on_pc_async(text: str, source: str = "manual", overrides: dict = None, my_epoch: int = 0):
     cfg = load_config()
     cleaned = clean_text_for_speech(text, int(cfg.get("max_chars", 140)))
@@ -185,32 +210,36 @@ async def speak_on_pc_async(text: str, source: str = "manual", overrides: dict =
 
     overrides = overrides or {}
     engine = overrides.get("tts_engine") or cfg.get("tts_engine", "qwen3")
+    turbo = bool(cfg.get("live_turbo_mode", True))
 
-    # Sentence-by-sentence streaming pipeline for Qwen3-TTS: play sentence #1 immediately while synthesizing #2!
-    chunks = split_into_sentences(cleaned) if (engine == "qwen3" and is_qwen_tts_available()) else [cleaned]
+    # Clause-first streaming pipeline for Qwen3-TTS: play short chunk #1 (~1s!) in-memory while synthesizing #2!
+    chunks = split_into_sentences(cleaned, turbo=turbo) if (engine == "qwen3" and is_qwen_tts_available()) else [cleaned]
     if not chunks:
         return ""
 
     try:
         play_queue: asyncio.Queue = asyncio.Queue()
         recorded = False
+        loop = asyncio.get_running_loop()
 
         async def _player_loop():
             while True:
                 item = await play_queue.get()
                 if item is None:
                     break
-                audio_path = item
+                ext, payload = item
                 if my_epoch and my_epoch != SPEAK_EPOCH:
-                    try:
-                        os.remove(audio_path)
-                    except Exception:
-                        pass
                     continue
-                proc = spawn_play_file(audio_path, delete_after=True)
-                # Wait asynchronously for this chunk to finish playing before starting next chunk
-                loop = asyncio.get_running_loop()
-                await loop.run_in_executor(None, proc.wait)
+                if ext == ".wav":
+                    # Zero disk I/O, zero subprocess spawn delay, zero gap between clauses!
+                    await loop.run_in_executor(None, _play_wav_bytes_blocking, payload)
+                else:
+                    fd, tmp_audio = tempfile.mkstemp(prefix="agy_play_", suffix=ext, dir=TMP_DIR)
+                    os.close(fd)
+                    with open(tmp_audio, "wb") as f:
+                        f.write(payload)
+                    proc = spawn_play_file(tmp_audio, delete_after=True)
+                    await loop.run_in_executor(None, proc.wait)
 
         player_task = asyncio.create_task(_player_loop())
         try:
@@ -223,11 +252,7 @@ async def speak_on_pc_async(text: str, source: str = "manual", overrides: dict =
                 if not recorded:
                     record_history(source, engine_used, cleaned)
                     recorded = True
-                fd, tmp_audio = tempfile.mkstemp(prefix="agy_play_", suffix=ext, dir=TMP_DIR)
-                os.close(fd)
-                with open(tmp_audio, "wb") as f:
-                    f.write(audio_bytes)
-                await play_queue.put(tmp_audio)
+                await play_queue.put((ext, audio_bytes))
         finally:
             await play_queue.put(None)
             await player_task
@@ -241,6 +266,7 @@ def schedule_pc_speak(text: str, source: str = "manual", overrides: dict = None)
     global SPEAK_EPOCH
     SPEAK_EPOCH += 1
     my_epoch = SPEAK_EPOCH
+    stop_all_pc_audio()
     task = asyncio.create_task(speak_on_pc_async(text, source=source, overrides=overrides, my_epoch=my_epoch))
     ACTIVE_SPEAK_TASKS.add(task)
     task.add_done_callback(ACTIVE_SPEAK_TASKS.discard)
@@ -285,7 +311,7 @@ async def handle_status(_request: web.Request):
             },
             "models_dir": HF_HOME,
             "whisper_available": is_whisper_available(),
-            "speaking": os.path.exists(PID_PATH),
+            "speaking": _INPROC_SPEAKING or os.path.exists(PID_PATH),
             "local_url": f"http://127.0.0.1:{port}",
             "lan_urls": [f"http://{ip}:{port}" for ip in lan_ips],
             "history": RECENT_HISTORY,
@@ -322,6 +348,7 @@ async def handle_update_config(request: web.Request):
         "vision_thinking_level",
         "vision_dynamic_emotion",
         "vision_persona",
+        "live_turbo_mode",
         "danmaku_welcome_enabled",
         "danmaku_reply_enabled",
         "danmaku_with_camera",
@@ -415,7 +442,9 @@ async def handle_speak_transcript(request: web.Request):
 
 
 async def handle_stop(_request: web.Request):
-    stop_previous_worker()
+    global SPEAK_EPOCH
+    SPEAK_EPOCH += 1
+    stop_all_pc_audio()
     return web.json_response({"ok": True})
 
 
@@ -616,6 +645,7 @@ async def handle_vision_mic_react(request: web.Request):
     thinking = cfg.get("vision_thinking_level", "low")
     persona = cfg.get("vision_persona", "")
 
+    turbo = bool(cfg.get("live_turbo_mode", True))
     t1 = time.perf_counter()
     try:
         result = await loop.run_in_executor(
@@ -628,6 +658,7 @@ async def handle_vision_mic_react(request: web.Request):
             thinking,
             persona,
             mode,
+            turbo,
         )
     except Exception as e:
         log_msg(f"/api/vision/mic_react error: {type(e).__name__}: {e}")
@@ -762,6 +793,7 @@ async def handle_vision_danmaku(request: web.Request):
     welcome_style = cfg.get("danmaku_welcome_style", "")
     speak_mode = body.get("speak_mode", "pc")
 
+    turbo = bool(cfg.get("live_turbo_mode", True))
     t0 = time.perf_counter()
     try:
         result = await loop.run_in_executor(
@@ -778,6 +810,7 @@ async def handle_vision_danmaku(request: web.Request):
             bool(reply_enabled),
             welcome_style,
             force_read,
+            turbo,
         )
     except Exception as e:
         log_msg(f"/api/vision/danmaku error: {type(e).__name__}: {e}")
@@ -825,6 +858,7 @@ async def handle_vision_narrate(request: web.Request):
     auto_mode = bool(body.get("auto_mode", False))
     speak_mode = body.get("speak_mode", "pc")  # "pc" | "none"
 
+    turbo = bool(cfg.get("live_turbo_mode", True))
     loop = asyncio.get_running_loop()
     t0 = time.perf_counter()
     try:
@@ -838,6 +872,7 @@ async def handle_vision_narrate(request: web.Request):
             persona,
             user_note,
             auto_mode,
+            turbo,
         )
     except Exception as e:
         log_msg(f"/api/vision/narrate error: {type(e).__name__}: {e}")

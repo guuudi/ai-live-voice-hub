@@ -20,15 +20,16 @@
   "vision_model": "gemini-helium",
   "vision_thinking_level": "low",
   "vision_dynamic_emotion": true,
+  "live_turbo_mode": true,
   "vision_persona": "你是一位性格元气、反应机灵、说话像好朋友聊天一样的直播解说搭子。看到镜头里的物品、动作或细节时，直接用自然口语点评、夸赞、吐槽或科普，控制在2到3句（约40到80字），绝不要说“图片中显示”“画面里有一个”这种僵硬机械的开场白。",
   "danmaku_welcome_enabled": true,
   "danmaku_reply_enabled": true,
   "danmaku_with_camera": true,
   "danmaku_welcome_style": "热情亲切像朋友一样点名欢迎新进直播间的观众，顺带自然招呼大家一起看镜头里的宝贝，不要太官方客套",
   "danmaku_crop": {
-    "x": 0,
+    "x": 75,
     "y": 0,
-    "w": 100,
+    "w": 25,
     "h": 100
   },
   "mic_live_mode": "interact",

@@ -243,9 +243,21 @@
     <div class="toggle-row" style="margin-top:8px;">
       <div class="toggle-info">
         <div class="title">🎭 动态情绪联动 Qwen3-TTS</div>
-        <div class="desc">开启后，Gemini 4 Neon 每讲一句话会自动附带情绪指令驱动本地语音（惊喜/俏皮/温柔自动切换）</div>
+        <div class="desc">开启后，视觉大脑自动匹配 5 种稳定情绪键驱动本地语音（保持 CUDA Graph 始终热启动不卡顿）</div>
       </div>
       <label class="switch"><input type="checkbox" id="vision_dynamic_emotion" onchange="saveVisionSettings()"><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div class="toggle-info">
+        <div class="title">⚡ 极速低延迟直播模式（强烈推荐）</div>
+        <div class="desc">精炼短句 + 首句 8~14 字极速切分 + 零间隔内存直播 + 640p 极速传图，大幅缩短思考与首字开口延迟</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="live_turbo_mode" onchange="saveVisionSettings()"><span class="slider"></span></label>
+    </div>
+    <div class="btn-row" style="margin-top:8px;">
+      <button class="purple" onclick="applyTurboPreset('helium')">🚀 极速平衡预设（Helium + 极速短句）</button>
+      <button class="ok" onclick="applyTurboPreset('flash-lite')">⚡ 极致秒回预设（3.5 Flash-Lite + minimal 近零思考）</button>
+      <button class="secondary" onclick="applyTurboPreset('neon')">🧠 旗舰最聪明预设（Gemini 4 Neon + 极速短句）</button>
     </div>
 
     <label class="field" style="margin-top:10px;">直播搭子人设提示词（可自由修改风格）
@@ -567,9 +579,10 @@ async function fetchStatus() {
     const vmSel = document.getElementById('vision_model');
     if (vmSel) {
       vmSel.innerHTML = (data.vision_models || []).map(m => `<option value="${m.id}">${m.label}</option>`).join('');
-      vmSel.value = cfg.vision_model || 'gemini-4-neon';
+      vmSel.value = cfg.vision_model || 'gemini-helium';
       document.getElementById('vision_thinking_level').value = cfg.vision_thinking_level || 'low';
       document.getElementById('vision_dynamic_emotion').checked = cfg.vision_dynamic_emotion !== false;
+      document.getElementById('live_turbo_mode').checked = cfg.live_turbo_mode !== false;
       document.getElementById('vision_persona').value = cfg.vision_persona || '';
       renderVisionBadge(data.vision_status || {});
     }
@@ -941,12 +954,33 @@ async function saveVisionSettings() {
     vision_model: document.getElementById('vision_model').value,
     vision_thinking_level: document.getElementById('vision_thinking_level').value,
     vision_dynamic_emotion: document.getElementById('vision_dynamic_emotion').checked,
+    live_turbo_mode: document.getElementById('live_turbo_mode').checked,
     vision_persona: document.getElementById('vision_persona').value,
   };
   await fetch('/api/config', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
   });
   document.getElementById('visionStatus').textContent = '直播视觉参数已保存！';
+}
+
+async function applyTurboPreset(kind) {
+  let model = 'gemini-helium';
+  let thinking = 'low';
+  let label = '极速平衡预设（Gemini Helium）';
+  if (kind === 'flash-lite') {
+    model = 'gemini-3.5-flash-lite';
+    thinking = 'minimal';
+    label = '极致秒回预设（Gemini 3.5 Flash-Lite · 近零思考）';
+  } else if (kind === 'neon') {
+    model = 'gemini-4-neon';
+    thinking = 'low';
+    label = '旗舰最聪明预设（Gemini 4 Neon + 极速短句）';
+  }
+  document.getElementById('vision_model').value = model;
+  document.getElementById('vision_thinking_level').value = thinking;
+  document.getElementById('live_turbo_mode').checked = true;
+  await saveVisionSettings();
+  document.getElementById('visionStatus').textContent = `✅ 已切换为：${label}（极速模式已开）`;
 }
 
 async function refreshCameras() {
@@ -1044,13 +1078,14 @@ function grabFrameBase64() {
   const v = document.getElementById('camVideo');
   if (!v || !camStream || v.videoWidth === 0) return null;
   const c = document.getElementById('camCanvas');
-  const maxW = 960;
+  const turbo = document.getElementById('live_turbo_mode') && document.getElementById('live_turbo_mode').checked;
+  const maxW = turbo ? 640 : 960;
   const scale = Math.min(1, maxW / v.videoWidth);
   c.width = Math.round(v.videoWidth * scale);
   c.height = Math.round(v.videoHeight * scale);
   const ctx = c.getContext('2d');
   ctx.drawImage(v, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', 0.82);
+  return c.toDataURL('image/jpeg', turbo ? 0.76 : 0.82);
 }
 
 async function captureAndNarrate(autoMode = false) {

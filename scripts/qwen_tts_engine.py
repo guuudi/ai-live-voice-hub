@@ -15,11 +15,11 @@ _backend_name = ""
 QWEN_MODELS = [
     {
         "id": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-        "label": "Qwen3-TTS 1.7B 情感版（支持情绪指令，CUDA Graph 加速，推荐）",
+        "label": "Qwen3-TTS 1.7B 情感版（支持情绪指令，CUDA Graph 加速，情绪最强）",
     },
     {
         "id": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-        "label": "Qwen3-TTS 0.6B 轻量极速版（更快，约 2.5GB 显存）",
+        "label": "Qwen3-TTS 0.6B 极速版（速度翻倍，约 2.5GB 显存，低延迟推荐）",
     },
 ]
 
@@ -46,18 +46,52 @@ EMOTION_PRESETS = [
 ]
 
 
-def split_into_sentences(text: str, min_chunk: int = 12, max_chunk: int = 45) -> list:
-    """Split text into natural spoken chunks so chunk #1 plays immediately while chunk #2 synthesizes."""
+def split_into_sentences(text: str, turbo: bool = True) -> list:
+    """
+    Split text into spoken chunks for streaming synthesis.
+    In turbo mode, the very first chunk splits at commas/pauses (6-16 chars) so first audio
+    starts in ~1s while GPU synthesizes chunk #2 in parallel with zero gap.
+    """
+    text = (text or "").strip()
+    if not text:
+        return []
+
+    if turbo:
+        # Split on both sentence-ending and clause-ending punctuation
+        raw_parts = [p.strip() for p in re.split(r"(?<=[，,、。！？!?；;\n])", text) if p.strip()]
+        if not raw_parts:
+            return [text]
+
+        chunks = []
+        buf = ""
+        for part in raw_parts:
+            is_first = len(chunks) == 0
+            min_len = 6 if is_first else 14
+            max_len = 16 if is_first else 38
+            if not buf:
+                buf = part
+            elif len(buf) < min_len and len(buf) + len(part) <= max_len:
+                buf += part
+            else:
+                chunks.append(buf)
+                buf = part
+        if buf:
+            # Avoid tiny 1-3 char tail chunk
+            if chunks and len(buf) <= 4:
+                chunks[-1] += buf
+            else:
+                chunks.append(buf)
+        return chunks
+
     parts = [p.strip() for p in re.split(r"(?<=[。！？!?；;\n])", text) if p.strip()]
     if not parts:
-        return [text.strip()] if text.strip() else []
-
+        return [text]
     merged = []
     buf = ""
     for p in parts:
         if not buf:
             buf = p
-        elif len(buf) < min_chunk and len(buf) + len(p) <= max_chunk:
+        elif len(buf) < 12 and len(buf) + len(p) <= 45:
             buf += p
         else:
             merged.append(buf)
@@ -122,13 +156,10 @@ def load_qwen_model(model_id: str = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"):
             _unload_unlocked()
 
         use_cuda = torch.cuda.is_available()
-        # RTX 2080 (Turing sm_75) works fastest and cleanest in float16
         dtype = torch.float16 if use_cuda else torch.float32
 
         if use_cuda and is_faster_qwen_available():
             try:
-                # Compatibility shim: transformers 4.57 StaticLayer.lazy_initialization(self, key_states)
-                # vs faster-qwen3-tts calling layer.lazy_initialization(dummy_k, dummy_k)
                 try:
                     import inspect
                     from transformers.cache_utils import StaticLayer
@@ -152,13 +183,14 @@ def load_qwen_model(model_id: str = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"):
                 )
                 _loaded_model_id = model_id
                 _backend_name = "CUDA Graph 加速"
-                # Warm up CUDA graph capture once right on load so user requests are immediately fast
+                # Warm up CUDA graph capture once on load
                 try:
                     with torch.inference_mode():
                         _model.generate_custom_voice(
-                            text="你好",
+                            text="你好呀",
                             language="Chinese",
                             speaker="Vivian",
+                            instruct="用开心活泼、轻快自然的语气说",
                             max_new_tokens=32,
                         )
                 except Exception:
@@ -211,8 +243,8 @@ def synthesize_qwen_wav_bytes(
     import torch
 
     model = load_qwen_model(model_id)
-    # 12Hz audio ~= 3 tokens/Chinese char; cap max_new_tokens generously to prevent runaway loops
-    max_tokens = min(650, max(96, len(text) * 6))
+    # 12Hz audio ~= 3 tokens/Chinese char; tighter cap prevents slow trailing silence
+    max_tokens = min(500, max(64, len(text) * 5))
     with _lock:
         kwargs = {
             "text": text,
@@ -226,5 +258,6 @@ def synthesize_qwen_wav_bytes(
             wavs, sr = model.generate_custom_voice(**kwargs)
 
     buf = io.BytesIO()
-    sf.write(buf, wavs[0], sr, format="WAV")
+    # Explicit PCM_16 ensures zero-overhead native Windows winsound SND_MEMORY playback
+    sf.write(buf, wavs[0], sr, format="WAV", subtype="PCM_16")
     return buf.getvalue()
