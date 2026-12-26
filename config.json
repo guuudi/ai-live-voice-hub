@@ -30,5 +30,11 @@
     "y": 0,
     "w": 100,
     "h": 100
-  }
+  },
+  "mic_live_mode": "interact",
+  "mic_with_camera": true,
+  "mic_stt_engine": "whisper",
+  "mic_vad_threshold": 0.025,
+  "mic_silence_ms": 1300,
+  "mic_wake_word": ""
 }

@@ -391,6 +391,86 @@
     <div class="lan-box" id="danmakuLogBox" style="display:none;"></div>
   </div>
 
+  <!-- Host Live Microphone Reaction & Product Specs Memory -->
+  <div class="card">
+    <h2>🎙️ 主播麦克风实时互动 &amp; 产品数据记忆（听你说并搭腔）</h2>
+    <div class="sub" style="margin-bottom:10px;">
+      你对着麦克风介绍产品参数（如克拉数、产地、材质、价格、福利）或直接和 AI 对话时，系统会自动把数据记入「当前商品资料卡」（联动摄像头讲解与弹幕问答），并立刻用情感语音跟你搭腔捧哏！AI 说话期间会自动暂停拾音防回声（戴耳机体验更佳）。
+    </div>
+
+    <div class="grid">
+      <label class="field">监听麦克风设备
+        <select id="micSelect"></select>
+      </label>
+      <label class="field">互动模式
+        <select id="mic_live_mode" onchange="saveMicLiveSettings()">
+          <option value="interact">🗣️ 听完立刻搭腔互动 + 自动记产品数据（推荐）</option>
+          <option value="notes_only">📝 静默记产品数据（只记参数，不插嘴打断你）</option>
+        </select>
+      </label>
+      <label class="field">麦克风转文字引擎
+        <select id="mic_stt_engine" onchange="saveMicLiveSettings()">
+          <option value="whisper">🧠 本地离线 Whisper（纯 D 盘离线，最稳）</option>
+          <option value="browser">⚡ 浏览器实时听写（极低延迟，需联网）</option>
+        </select>
+      </label>
+      <label class="field">回应播报输出
+        <select id="micOutputTarget">
+          <option value="pc">🖥️ 电脑扬声器（推荐给 OBS 捕获）</option>
+          <option value="browser">📱 当前浏览器播放</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="toggle-row" style="margin-top:8px;">
+      <div class="toggle-info">
+        <div class="title">📹 听你说话时联动 DJI Pocket 4P 画面</div>
+        <div class="desc">你报产品参数或问“这颗怎么样”时，AI 同时看一眼镜头实物再接话</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="mic_with_camera" onchange="saveMicLiveSettings()"><span class="slider"></span></label>
+    </div>
+
+    <div class="grid" style="margin-top:10px;">
+      <label class="field">自动监听触发灵敏度（当前阈值 <span id="lblVadThr">0.025</span>）
+        <input type="range" id="mic_vad_threshold" min="0.008" max="0.10" step="0.002" value="0.025" oninput="document.getElementById('lblVadThr').textContent=this.value" onchange="saveMicLiveSettings()" />
+      </label>
+      <label class="field">说完停顿断句时间
+        <select id="mic_silence_ms" onchange="saveMicLiveSettings()">
+          <option value="900">0.9 秒（快节奏接话）</option>
+          <option value="1300" selected>1.3 秒（自然对话推荐）</option>
+          <option value="2000">2.0 秒（适合长段报参数）</option>
+        </select>
+      </label>
+      <label class="field">可选唤醒词（留空 = 听你说的所有话）
+        <input type="text" id="mic_wake_word" placeholder="例如：小搭子（留空则全听）" onchange="saveMicLiveSettings()" />
+      </label>
+    </div>
+
+    <!-- Live Mic Volume Meter -->
+    <div style="margin-top:10px;">
+      <div style="height:10px; background:#0f172a; border:1px solid var(--border); border-radius:999px; overflow:hidden; position:relative;">
+        <div id="micLevelBar" style="height:100%; width:0%; background:linear-gradient(90deg,#22c55e,#3b82f6); transition:width 60ms linear;"></div>
+      </div>
+    </div>
+
+    <div class="btn-row">
+      <button class="purple" id="btnMicPush" onclick="toggleHostPushToTalk()">🔴 点击开始说话（再点发送 · Alt+M）</button>
+      <button class="ok" id="btnMicAuto" onclick="toggleHostAutoListen()">👂 开启持续自动监听（说完自动反应）</button>
+      <button class="secondary" onclick="refreshMicrophones()">🔄 刷新麦克风列表</button>
+    </div>
+    <div class="status-line" id="micLiveStatus"></div>
+    <div class="lan-box" id="micLiveLogBox" style="display:none;"></div>
+
+    <!-- Pinned Product Specs Card -->
+    <label class="field" style="margin-top:12px;">📝 当前商品数据记忆（自动从你口述提取，摄像头讲解 &amp; 弹幕回答都会自动引用，也可手动修改）
+      <textarea id="productNotesBox" style="min-height:74px;" placeholder="例如：&#10;3.2克拉 皇家蓝蓝宝石&#10;斯里兰卡无烧 阿斯切切工&#10;今天直播间福利价 8800"></textarea>
+    </label>
+    <div class="btn-row" style="margin-top:8px;">
+      <button class="secondary" onclick="saveProductNotesManual()">💾 保存手动修改的数据</button>
+      <button class="danger" onclick="clearProductNotes()">🔄 换下一件商品（清空当前商品数据）</button>
+    </div>
+  </div>
+
   <!-- Manual / Cloud Reply Player -->
   <div class="card">
     <h2>📢 云端/任意对话朗读（支持安卓手机直接出声）</h2>
@@ -500,6 +580,18 @@ async function fetchStatus() {
       document.getElementById('cropW').value = crop.w ?? 100;
       document.getElementById('cropH').value = crop.h ?? 100;
       updateCropBox();
+    }
+    const mm = document.getElementById('mic_live_mode');
+    if (mm) {
+      mm.value = cfg.mic_live_mode || 'interact';
+      document.getElementById('mic_with_camera').checked = cfg.mic_with_camera !== false;
+      document.getElementById('mic_stt_engine').value = cfg.mic_stt_engine || 'whisper';
+      const thr = cfg.mic_vad_threshold ?? 0.025;
+      document.getElementById('mic_vad_threshold').value = thr;
+      document.getElementById('lblVadThr').textContent = thr;
+      document.getElementById('mic_silence_ms').value = String(cfg.mic_silence_ms || 1300);
+      document.getElementById('mic_wake_word').value = cfg.mic_wake_word || '';
+      renderProductNotes((data.vision_status && data.vision_status.product_notes) || []);
     }
 
     updateEngineVisibility();
@@ -1288,8 +1380,380 @@ function toggleAutoDanmaku() {
   danmakuTimer = setInterval(() => scanDanmakuOnce(false), sec * 1000);
 }
 
+// === Host Live Microphone Listener (Push-to-Talk + Continuous VAD + Anti-Echo + Product Specs Memory) ===
+let hostMicStream = null;
+let hostPushRecorder = null;
+let hostPushChunks = [];
+let hostAutoActive = false;
+let hostAutoCtx = null;
+let hostAutoRaf = null;
+let hostAutoRecorder = null;
+let hostAutoChunks = [];
+let hostAutoSpeaking = false;
+let hostAutoSilenceStart = 0;
+let hostAutoBrowserRec = null;
+let hostMicBusy = false;
+let aiIsSpeakingNow = false;
+let aiCooldownUntil = 0;
+let aiSpeakPollTimer = null;
+
+function renderProductNotes(notes) {
+  const box = document.getElementById('productNotesBox');
+  if (!box) return;
+  if (document.activeElement !== box) {
+    box.value = (notes || []).join('\n');
+  }
+}
+
+async function saveMicLiveSettings() {
+  const payload = {
+    mic_live_mode: document.getElementById('mic_live_mode').value,
+    mic_with_camera: document.getElementById('mic_with_camera').checked,
+    mic_stt_engine: document.getElementById('mic_stt_engine').value,
+    mic_vad_threshold: Number(document.getElementById('mic_vad_threshold').value) || 0.025,
+    mic_silence_ms: Number(document.getElementById('mic_silence_ms').value) || 1300,
+    mic_wake_word: document.getElementById('mic_wake_word').value.trim(),
+  };
+  await fetch('/api/config', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  document.getElementById('micLiveStatus').textContent = '麦克风互动设置已保存！';
+}
+
+async function saveProductNotesManual() {
+  const txt = document.getElementById('productNotesBox').value;
+  const res = await fetch('/api/vision/product_notes', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ notes: txt })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    renderProductNotes(data.vision_status.product_notes || []);
+    document.getElementById('micLiveStatus').textContent = '✅ 商品数据已保存，后续摄像头讲解和弹幕回答都会自动引用！';
+  }
+}
+
+async function clearProductNotes() {
+  const res = await fetch('/api/vision/product_notes', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ clear: true })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    document.getElementById('productNotesBox').value = '';
+    document.getElementById('micLiveStatus').textContent = '🔄 已清空商品数据，可以开始介绍下一件商品啦！';
+  }
+}
+
+async function refreshMicrophones() {
+  const sel = document.getElementById('micSelect');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    sel.innerHTML = '<option value="">请在电脑 127.0.0.1 打开以选择麦克风</option>';
+    return;
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const mics = devices.filter(d => d.kind === 'audioinput');
+    if (!mics.length) {
+      sel.innerHTML = '<option value="">未检测到麦克风</option>';
+      return;
+    }
+    const prev = sel.value;
+    sel.innerHTML = mics.map((m, i) => {
+      const label = m.label || `麦克风 #${i + 1}`;
+      return `<option value="${escapeHtml(m.deviceId)}">${escapeHtml(label)}</option>`;
+    }).join('');
+    if (prev && mics.some(m => m.deviceId === prev)) sel.value = prev;
+  } catch (e) {
+    document.getElementById('micLiveStatus').textContent = '枚举麦克风失败：' + e.message;
+  }
+}
+
+async function openSelectedMicStream() {
+  const deviceId = document.getElementById('micSelect').value;
+  const audioConstraint = deviceId
+    ? { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    : { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video: false });
+  await refreshMicrophones();
+  return stream;
+}
+
+async function submitHostAudioOrText({ audioBlob = null, transcript = '' }) {
+  if (hostMicBusy) return;
+  hostMicBusy = true;
+  const st = document.getElementById('micLiveStatus');
+  const mode = document.getElementById('mic_live_mode').value;
+  const outTarget = document.getElementById('micOutputTarget').value;
+  const withCam = document.getElementById('mic_with_camera').checked;
+  const camImg = withCam ? grabFrameBase64() : '';
+
+  st.textContent = audioBlob ? '🧠 正在离线识别你的语音并让 Gemini 4 Neon 反应...' : '🧠 Gemini 4 Neon 正在根据你的话做出反应...';
+  try {
+    let res;
+    if (audioBlob) {
+      const fd = new FormData();
+      fd.append('audio', audioBlob, 'host_mic.webm');
+      if (camImg) fd.append('camera_image', camImg);
+      fd.append('mode', mode);
+      fd.append('speak_mode', outTarget === 'pc' ? 'pc' : 'none');
+      res = await fetch('/api/vision/mic_react', { method: 'POST', body: fd });
+    } else {
+      res = await fetch('/api/vision/mic_react', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          transcript,
+          camera_image: camImg || '',
+          mode,
+          speak_mode: outTarget === 'pc' ? 'pc' : 'none',
+        })
+      });
+    }
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '处理失败');
+
+    if (data.product_notes) renderProductNotes(data.product_notes);
+
+    const box = document.getElementById('micLiveLogBox');
+    box.style.display = 'block';
+    const specsStr = (data.extracted_specs && data.extracted_specs.length) ? data.extracted_specs.join(' / ') : '无新增参数';
+    box.innerHTML =
+      `<div><strong>👂 听到主播说</strong>：${escapeHtml(data.transcript || '（空）')}</div>` +
+      `<div><strong>📝 提取产品数据</strong>：${escapeHtml(specsStr)}</div>` +
+      (data.should_reply
+        ? `<div><strong>🎭 动态情绪</strong>：${escapeHtml(data.emotion || '默认')}</div>` +
+          `<div style="margin-top:6px;"><strong>🗣️ 搭子回应</strong>：${escapeHtml(data.speech)}</div>`
+        : `<div class="sub">（${escapeHtml(data.skipped_reason || (mode === 'notes_only' ? '静默记笔记模式，已记住数据未插嘴' : '未触发口语回应'))}）</div>`);
+
+    const timing = (data.stt_sec ? `识别 ${data.stt_sec}s + ` : '') + (data.vision_sec ? `思考 ${data.vision_sec}s` : '');
+    if (data.should_reply && data.speech) {
+      aiCooldownUntil = Date.now() + 2500;
+      st.textContent = `✅ 已听懂并回应（${timing}），正在情绪播报！`;
+      if (outTarget === 'browser') {
+        const useDyn = document.getElementById('vision_dynamic_emotion').checked;
+        const ttsBody = { text: data.speech, source: 'mic-browser' };
+        if (useDyn && data.emotion) ttsBody.qwen_instruct = data.emotion;
+        const tRes = await fetch('/api/tts', {
+          method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(ttsBody)
+        });
+        if (tRes.ok) {
+          const blob = await tRes.blob();
+          const audio = document.getElementById('audioPlayer');
+          audio.src = URL.createObjectURL(blob);
+          audio.style.display = 'block';
+          await audio.play();
+        }
+      }
+      fetchStatus();
+    } else {
+      st.textContent = `✅ 处理完成（${timing || '极速'}）：${data.skipped_reason || '已更新产品数据记忆'}`;
+    }
+  } catch (e) {
+    st.textContent = '麦克风互动出错：' + e.message;
+  } finally {
+    hostMicBusy = false;
+  }
+}
+
+async function toggleHostPushToTalk() {
+  const btn = document.getElementById('btnMicPush');
+  const st = document.getElementById('micLiveStatus');
+  if (hostPushRecorder && hostPushRecorder.state === 'recording') {
+    hostPushRecorder.stop();
+    btn.textContent = '🔴 点击开始说话（再点发送 · Alt+M）';
+    btn.classList.remove('danger');
+    btn.classList.add('purple');
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    st.textContent = '请在电脑 127.0.0.1 打开以使用麦克风。';
+    return;
+  }
+  try {
+    const stream = await openSelectedMicStream();
+    hostPushChunks = [];
+    hostPushRecorder = new MediaRecorder(stream);
+    hostPushRecorder.ondataavailable = e => { if (e.data.size > 0) hostPushChunks.push(e.data); };
+    hostPushRecorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(hostPushChunks, { type: hostPushRecorder.mimeType || 'audio/webm' });
+      await submitHostAudioOrText({ audioBlob: blob });
+    };
+    hostPushRecorder.start();
+    btn.textContent = '⏹ 正在听你说… 点此发送给 AI (Alt+M)';
+    btn.classList.remove('purple');
+    btn.classList.add('danger');
+    st.textContent = '🎙️ 正在录音，说完产品数据或问题后点按钮（或按 Alt+M）即可！';
+  } catch (e) {
+    st.textContent = '无法打开麦克风：' + e.message;
+  }
+}
+
+function isAiAudioBlockingMic() {
+  const audio = document.getElementById('audioPlayer');
+  const browserPlaying = audio && !audio.paused && !audio.ended;
+  return aiIsSpeakingNow || browserPlaying || Date.now() < aiCooldownUntil;
+}
+
+async function toggleHostAutoListen() {
+  const btn = document.getElementById('btnMicAuto');
+  const st = document.getElementById('micLiveStatus');
+  if (hostAutoActive) {
+    stopHostAutoListen();
+    btn.textContent = '👂 开启持续自动监听（说完自动反应）';
+    btn.classList.remove('danger');
+    btn.classList.add('ok');
+    st.textContent = '已停止持续自动监听。';
+    return;
+  }
+
+  const engine = document.getElementById('mic_stt_engine').value;
+  hostAutoActive = true;
+  btn.textContent = '⏹ 停止持续自动监听';
+  btn.classList.remove('ok');
+  btn.classList.add('danger');
+
+  // Poll PC speaking status every 450ms so mic auto-pauses while AI speaks (prevents echo loop)
+  aiSpeakPollTimer = setInterval(async () => {
+    try {
+      const r = await fetch('/api/status');
+      const d = await r.json();
+      if (d.speaking) {
+        aiIsSpeakingNow = true;
+        aiCooldownUntil = Date.now() + 1400;
+      } else {
+        aiIsSpeakingNow = false;
+      }
+    } catch (_) {}
+  }, 450);
+
+  if (engine === 'browser') {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      stopHostAutoListen();
+      st.textContent = '当前浏览器不支持实时听写，请切换为「本地离线 Whisper」。';
+      return;
+    }
+    const startSR = () => {
+      if (!hostAutoActive) return;
+      hostAutoBrowserRec = new SR();
+      hostAutoBrowserRec.lang = 'zh-CN';
+      hostAutoBrowserRec.continuous = true;
+      hostAutoBrowserRec.interimResults = false;
+      hostAutoBrowserRec.onresult = (ev) => {
+        if (isAiAudioBlockingMic() || hostMicBusy) return;
+        const last = ev.results[ev.results.length - 1];
+        if (last && last.isFinal) {
+          const text = (last[0].transcript || '').trim();
+          if (text.length >= 2) submitHostAudioOrText({ transcript: text });
+        }
+      };
+      hostAutoBrowserRec.onend = () => { if (hostAutoActive) setTimeout(startSR, 400); };
+      hostAutoBrowserRec.onerror = () => {};
+      try { hostAutoBrowserRec.start(); } catch (_) {}
+    };
+    startSR();
+    st.textContent = '👂 已开启持续监听（浏览器实时听写模式 · AI 说话时自动防回声暂停）！';
+    return;
+  }
+
+  // Offline Whisper VAD mode
+  try {
+    hostMicStream = await openSelectedMicStream();
+    hostAutoCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = hostAutoCtx.createMediaStreamSource(hostMicStream);
+    const analyser = hostAutoCtx.createAnalyser();
+    analyser.fftSize = 1024;
+    src.connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    hostAutoSpeaking = false;
+    hostAutoSilenceStart = 0;
+
+    const tick = () => {
+      if (!hostAutoActive) return;
+      analyser.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / buf.length);
+      const pct = Math.min(100, Math.round(rms * 600));
+      const bar = document.getElementById('micLevelBar');
+      if (bar) bar.style.width = pct + '%';
+
+      const thr = Number(document.getElementById('mic_vad_threshold').value) || 0.025;
+      const silMs = Number(document.getElementById('mic_silence_ms').value) || 1300;
+      const blocked = isAiAudioBlockingMic() || hostMicBusy;
+
+      if (blocked) {
+        if (hostAutoSpeaking && hostAutoRecorder && hostAutoRecorder.state === 'recording') {
+          // Discard partial capture if AI started talking
+          hostAutoSpeaking = false;
+          hostAutoChunks = [];
+          try { hostAutoRecorder.onstop = null; hostAutoRecorder.stop(); } catch (_) {}
+        }
+      } else if (rms >= thr) {
+        hostAutoSilenceStart = 0;
+        if (!hostAutoSpeaking) {
+          hostAutoSpeaking = true;
+          hostAutoChunks = [];
+          hostAutoRecorder = new MediaRecorder(hostMicStream);
+          hostAutoRecorder.ondataavailable = e => { if (e.data.size > 0) hostAutoChunks.push(e.data); };
+          hostAutoRecorder.onstop = () => {
+            const blob = new Blob(hostAutoChunks, { type: hostAutoRecorder.mimeType || 'audio/webm' });
+            hostAutoChunks = [];
+            if (blob.size > 2500 && !isAiAudioBlockingMic()) {
+              submitHostAudioOrText({ audioBlob: blob });
+            }
+          };
+          hostAutoRecorder.start();
+          st.textContent = '🎙️ 检测到你正在说话…（停顿后自动发送给 AI）';
+        }
+      } else if (hostAutoSpeaking) {
+        if (!hostAutoSilenceStart) hostAutoSilenceStart = Date.now();
+        else if (Date.now() - hostAutoSilenceStart >= silMs) {
+          hostAutoSpeaking = false;
+          hostAutoSilenceStart = 0;
+          if (hostAutoRecorder && hostAutoRecorder.state === 'recording') {
+            hostAutoRecorder.stop();
+          }
+        }
+      }
+      hostAutoRaf = requestAnimationFrame(tick);
+    };
+    hostAutoRaf = requestAnimationFrame(tick);
+    st.textContent = '👂 已开启持续监听（离线 Whisper + 静音自动断句 · AI 说话时自动防回声暂停）！';
+  } catch (e) {
+    stopHostAutoListen();
+    st.textContent = '开启自动监听失败：' + e.message;
+  }
+}
+
+function stopHostAutoListen() {
+  hostAutoActive = false;
+  if (aiSpeakPollTimer) { clearInterval(aiSpeakPollTimer); aiSpeakPollTimer = null; }
+  if (hostAutoRaf) { cancelAnimationFrame(hostAutoRaf); hostAutoRaf = null; }
+  if (hostAutoRecorder && hostAutoRecorder.state === 'recording') {
+    try { hostAutoRecorder.onstop = null; hostAutoRecorder.stop(); } catch (_) {}
+  }
+  hostAutoRecorder = null;
+  if (hostAutoBrowserRec) {
+    try { hostAutoBrowserRec.onend = null; hostAutoBrowserRec.stop(); } catch (_) {}
+    hostAutoBrowserRec = null;
+  }
+  if (hostAutoCtx) { try { hostAutoCtx.close(); } catch (_) {} hostAutoCtx = null; }
+  if (hostMicStream) { hostMicStream.getTracks().forEach(t => t.stop()); hostMicStream = null; }
+  const bar = document.getElementById('micLevelBar');
+  if (bar) bar.style.width = '0%';
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.altKey && (e.key === 'm' || e.key === 'M')) {
+    e.preventDefault();
+    toggleHostPushToTalk();
+  }
+});
+
 fetchStatus();
 refreshCameras();
+refreshMicrophones();
 </script>
 </body>
 </html>

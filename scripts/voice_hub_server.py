@@ -53,9 +53,11 @@ from vision_narrator import (
     analyze_danmaku_window,
     get_api_key_status,
     is_genai_available,
+    react_to_host_mic,
     reset_danmaku_memory,
     reset_vision_memory,
     save_api_key,
+    set_product_notes,
 )
 
 PLUGIN_DIR = REAL_PLUGIN_DIR
@@ -321,6 +323,12 @@ async def handle_update_config(request: web.Request):
         "danmaku_with_camera",
         "danmaku_welcome_style",
         "danmaku_crop",
+        "mic_live_mode",
+        "mic_with_camera",
+        "mic_stt_engine",
+        "mic_vad_threshold",
+        "mic_silence_ms",
+        "mic_wake_word",
     }
     for k, v in body.items():
         if k in allowed_keys:
@@ -511,6 +519,130 @@ async def handle_vision_reset(_request: web.Request):
 async def handle_danmaku_reset(_request: web.Request):
     reset_danmaku_memory()
     return web.json_response({"ok": True, "vision_status": {"genai_available": is_genai_available(), **get_api_key_status()}})
+
+
+async def handle_product_notes(request: web.Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+    if body.get("clear"):
+        set_product_notes([])
+    else:
+        raw = body.get("notes")
+        if isinstance(raw, list):
+            set_product_notes([str(x) for x in raw])
+        elif isinstance(raw, str):
+            lines = [ln.strip(" -•") for ln in raw.splitlines() if ln.strip()]
+            set_product_notes(lines)
+    return web.json_response({"ok": True, "vision_status": {"genai_available": is_genai_available(), **get_api_key_status()}})
+
+
+async def handle_vision_mic_react(request: web.Request):
+    """Accepts either multipart audio (transcribed locally with offline Whisper) or JSON transcript, extracts product specs, and reacts via Qwen3-TTS."""
+    cfg = load_config()
+    transcript = ""
+    cam_data_url = ""
+    mode = cfg.get("mic_live_mode", "interact")
+    speak_mode = "pc"
+    audio_bytes = b""
+    filename = "host_mic.webm"
+
+    ctype = (request.content_type or "").lower()
+    if "multipart/" in ctype:
+        reader = await request.multipart()
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "audio":
+                if part.filename:
+                    filename = part.filename
+                audio_bytes = await part.read(decode=False)
+            elif part.name == "camera_image":
+                cam_data_url = (await part.text()).strip()
+            elif part.name == "mode":
+                mode = (await part.text()).strip() or mode
+            elif part.name == "speak_mode":
+                speak_mode = (await part.text()).strip() or speak_mode
+    else:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+        transcript = (body.get("transcript") or "").strip()
+        cam_data_url = (body.get("camera_image") or "").strip()
+        mode = (body.get("mode") or mode).strip()
+        speak_mode = (body.get("speak_mode") or speak_mode).strip()
+
+    loop = asyncio.get_running_loop()
+    t0 = time.perf_counter()
+    stt_sec = 0.0
+
+    if audio_bytes and not transcript:
+        if not is_whisper_available():
+            return web.json_response({"ok": False, "error": "本机未安装 faster-whisper"}, status=503)
+        ext = os.path.splitext(filename)[1] or ".webm"
+        w_model = cfg.get("whisper_model", "base")
+        try:
+            transcript = await loop.run_in_executor(
+                None, transcribe_audio_bytes, audio_bytes, ext, w_model, "zh"
+            )
+            stt_sec = round(time.perf_counter() - t0, 2)
+        except Exception as e:
+            log_msg(f"/api/vision/mic_react whisper error: {e}")
+            return web.json_response({"ok": False, "error": f"语音转文字失败：{e}"}, status=500)
+
+    transcript = (transcript or "").strip()
+    if len(transcript) < 2:
+        return web.json_response({"ok": True, "transcript": transcript, "should_reply": False, "stt_sec": stt_sec, "skipped_reason": "empty_or_noise"})
+
+    wake_word = (cfg.get("mic_wake_word") or "").strip()
+    if wake_word and mode != "notes_only" and wake_word not in transcript:
+        return web.json_response({
+            "ok": True,
+            "transcript": transcript,
+            "should_reply": False,
+            "stt_sec": stt_sec,
+            "skipped_reason": f"未包含唤醒词「{wake_word}」",
+        })
+
+    cam_b64, cam_mime = _split_data_url(cam_data_url)
+    model = cfg.get("vision_model", "gemini-4-neon")
+    thinking = cfg.get("vision_thinking_level", "low")
+    persona = cfg.get("vision_persona", "")
+
+    t1 = time.perf_counter()
+    try:
+        result = await loop.run_in_executor(
+            None,
+            react_to_host_mic,
+            transcript,
+            cam_b64,
+            cam_mime,
+            model,
+            thinking,
+            persona,
+            mode,
+        )
+    except Exception as e:
+        log_msg(f"/api/vision/mic_react error: {type(e).__name__}: {e}")
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+    result["stt_sec"] = stt_sec
+    result["vision_sec"] = round(time.perf_counter() - t1, 2)
+
+    speech = result.get("speech") or ""
+    emotion = result.get("emotion") or ""
+    use_dynamic = bool(cfg.get("vision_dynamic_emotion", True))
+
+    if result.get("should_reply") and speech and speak_mode == "pc":
+        overrides = {}
+        if use_dynamic and emotion:
+            overrides["qwen_instruct"] = emotion
+        schedule_pc_speak(speech, source=f"mic({model})", overrides=overrides)
+
+    return web.json_response({"ok": True, **result})
 
 
 def _split_data_url(raw: str) -> tuple[str, str]:
@@ -725,6 +857,8 @@ def main():
     app.router.add_post("/api/vision/narrate", handle_vision_narrate)
     app.router.add_post("/api/vision/danmaku", handle_vision_danmaku)
     app.router.add_post("/api/vision/danmaku/reset", handle_danmaku_reset)
+    app.router.add_post("/api/vision/mic_react", handle_vision_mic_react)
+    app.router.add_post("/api/vision/product_notes", handle_product_notes)
 
     log_msg(f"Voice Hub starting on http://{host}:{port} (models_dir={HF_HOME})")
     web.run_app(app, host=host, port=port, print=None)
