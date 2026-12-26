@@ -50,8 +50,10 @@ from text_cleaner import VOICES, clean_text_for_speech, looks_like_non_prose
 from vision_narrator import (
     VISION_MODELS,
     analyze_camera_frame,
+    analyze_danmaku_window,
     get_api_key_status,
     is_genai_available,
+    reset_danmaku_memory,
     reset_vision_memory,
     save_api_key,
 )
@@ -314,6 +316,11 @@ async def handle_update_config(request: web.Request):
         "vision_thinking_level",
         "vision_dynamic_emotion",
         "vision_persona",
+        "danmaku_welcome_enabled",
+        "danmaku_reply_enabled",
+        "danmaku_with_camera",
+        "danmaku_welcome_style",
+        "danmaku_crop",
     }
     for k, v in body.items():
         if k in allowed_keys:
@@ -501,6 +508,84 @@ async def handle_vision_reset(_request: web.Request):
     return web.json_response({"ok": True, "vision_status": {"genai_available": is_genai_available(), **get_api_key_status()}})
 
 
+async def handle_danmaku_reset(_request: web.Request):
+    reset_danmaku_memory()
+    return web.json_response({"ok": True, "vision_status": {"genai_available": is_genai_available(), **get_api_key_status()}})
+
+
+def _split_data_url(raw: str) -> tuple[str, str]:
+    raw = (raw or "").strip()
+    if not raw:
+        return "", "image/jpeg"
+    if raw.startswith("data:"):
+        header, _, b64_part = raw.partition(",")
+        mime = header[5:].split(";")[0] if ";base64" in header else "image/jpeg"
+        return b64_part, (mime or "image/jpeg")
+    return raw, "image/jpeg"
+
+
+async def handle_vision_danmaku(request: web.Request):
+    """Receives cropped screenshot of a live-chat/danmaku window (+ optional camera frame) and responds via Qwen3-TTS."""
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+
+    danmaku_b64, danmaku_mime = _split_data_url(body.get("danmaku_image") or "")
+    if not danmaku_b64:
+        return web.json_response({"ok": False, "error": "未收到弹幕窗口截图"}, status=400)
+    cam_b64, cam_mime = _split_data_url(body.get("camera_image") or "")
+
+    cfg = load_config()
+    model = body.get("vision_model") or cfg.get("vision_model", "gemini-4-neon")
+    thinking = body.get("vision_thinking_level") or cfg.get("vision_thinking_level", "low")
+    persona = cfg.get("vision_persona", "")
+    welcome_enabled = body.get("welcome_enabled")
+    if welcome_enabled is None:
+        welcome_enabled = bool(cfg.get("danmaku_welcome_enabled", True))
+    reply_enabled = body.get("reply_enabled")
+    if reply_enabled is None:
+        reply_enabled = bool(cfg.get("danmaku_reply_enabled", True))
+    welcome_style = cfg.get("danmaku_welcome_style", "")
+    force_read = bool(body.get("force_read", False))
+    speak_mode = body.get("speak_mode", "pc")
+
+    loop = asyncio.get_running_loop()
+    t0 = time.perf_counter()
+    try:
+        result = await loop.run_in_executor(
+            None,
+            analyze_danmaku_window,
+            danmaku_b64,
+            danmaku_mime,
+            cam_b64,
+            cam_mime,
+            model,
+            thinking,
+            persona,
+            bool(welcome_enabled),
+            bool(reply_enabled),
+            welcome_style,
+            force_read,
+        )
+    except Exception as e:
+        log_msg(f"/api/vision/danmaku error: {type(e).__name__}: {e}")
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+    result["vision_sec"] = round(time.perf_counter() - t0, 2)
+    speech = result.get("speech") or ""
+    emotion = result.get("emotion") or ""
+    use_dynamic = bool(cfg.get("vision_dynamic_emotion", True))
+
+    if result.get("has_new_activity") and speech and speak_mode == "pc":
+        overrides = {}
+        if use_dynamic and emotion:
+            overrides["qwen_instruct"] = emotion
+        schedule_pc_speak(speech, source=f"danmaku({model})", overrides=overrides)
+
+    return web.json_response({"ok": True, **result})
+
+
 async def handle_vision_narrate(request: web.Request):
     """Receives a base64 JPEG frame from DJI Pocket 4P / webcam, runs Gemini 4 Neon, and speaks via Qwen3-TTS."""
     try:
@@ -638,6 +723,8 @@ def main():
     app.router.add_post("/api/vision/key", handle_vision_key)
     app.router.add_post("/api/vision/reset", handle_vision_reset)
     app.router.add_post("/api/vision/narrate", handle_vision_narrate)
+    app.router.add_post("/api/vision/danmaku", handle_vision_danmaku)
+    app.router.add_post("/api/vision/danmaku/reset", handle_danmaku_reset)
 
     log_msg(f"Voice Hub starting on http://{host}:{port} (models_dir={HF_HOME})")
     web.run_app(app, host=host, port=port, print=None)

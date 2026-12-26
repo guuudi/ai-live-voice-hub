@@ -1,7 +1,7 @@
 import json
 import os
 import threading
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -18,6 +18,8 @@ VISION_MODELS = [
 _state_lock = threading.Lock()
 _last_interaction_id: Optional[str] = None
 _turn_count = 0
+_welcomed_users: List[str] = []
+_replied_messages: List[str] = []
 
 
 class LiveNarration(BaseModel):
@@ -30,6 +32,28 @@ class LiveNarration(BaseModel):
     skip: bool = Field(
         default=False,
         description="仅在自动巡检且画面与刚才几乎完全无变化、没有任何新内容可聊时设为 true，否则设为 false。",
+    )
+
+
+class DanmakuNarration(BaseModel):
+    has_new_activity: bool = Field(
+        description="如果截图里出现了尚未处理过的新弹幕/提问或新进入直播间的观众，则为 true；如果都是已经欢迎/回复过的旧消息或没有新动态，则为 false。"
+    )
+    new_users: List[str] = Field(
+        default_factory=list,
+        description="本次新发现并刚刚欢迎过的观众昵称列表（仅填本次新欢迎的，不要重复填已欢迎列表里的）。",
+    )
+    new_messages: List[str] = Field(
+        default_factory=list,
+        description="本次新发现并刚刚回复过的弹幕内容摘要列表（每条不超过20字）。",
+    )
+    speech: str = Field(
+        default="",
+        description="自然口语化的直播回应（如果 has_new_activity 为 false 则留空）。控制在1到3句话（约20到85字），纯中文口语，不要带表情符号、括号动作或Markdown。",
+    )
+    emotion: str = Field(
+        default="",
+        description="给语音合成模型的中文情绪语气指令，10到25字。",
     )
 
 
@@ -65,12 +89,21 @@ def get_api_key_status() -> dict:
     masked = ""
     if key:
         masked = f"{key[:4]}...{key[-4:]}" if len(key) > 10 else "****"
+    with _state_lock:
+        turns = _turn_count
+        has_mem = bool(_last_interaction_id)
+        welcomed_cnt = len(_welcomed_users)
+        replied_cnt = len(_replied_messages)
+        recent_users = list(_welcomed_users[-10:])
     return {
         "configured": bool(key),
         "source": source,
         "masked": masked,
-        "memory_turns": _turn_count,
-        "has_memory": bool(_last_interaction_id),
+        "memory_turns": turns,
+        "has_memory": has_mem,
+        "welcomed_count": welcomed_cnt,
+        "replied_count": replied_cnt,
+        "recent_users": recent_users,
     }
 
 
@@ -79,6 +112,12 @@ def reset_vision_memory():
     with _state_lock:
         _last_interaction_id = None
         _turn_count = 0
+
+
+def reset_danmaku_memory():
+    with _state_lock:
+        _welcomed_users.clear()
+        _replied_messages.clear()
 
 
 def is_genai_available() -> bool:
@@ -155,7 +194,6 @@ def analyze_camera_frame(
     try:
         interaction = client.interactions.create(**create_kwargs)
     except Exception:
-        # If previous_interaction_id expired or mismatched model, retry fresh once
         if prev_id:
             create_kwargs.pop("previous_interaction_id", None)
             interaction = client.interactions.create(**create_kwargs)
@@ -178,4 +216,140 @@ def analyze_camera_frame(
         "skip": bool(parsed.skip),
         "model": model,
         "memory_turns": turns,
+    }
+
+
+def analyze_danmaku_window(
+    danmaku_b64: str,
+    danmaku_mime: str = "image/jpeg",
+    camera_b64: str = "",
+    camera_mime: str = "image/jpeg",
+    model: str = "gemini-4-neon",
+    thinking_level: str = "low",
+    persona: str = "",
+    welcome_enabled: bool = True,
+    reply_enabled: bool = True,
+    welcome_style: str = "",
+    force_read: bool = False,
+) -> dict:
+    global _last_interaction_id, _turn_count
+
+    key, _src = get_api_key()
+    if not key:
+        raise ValueError("尚未配置 Gemini API Key，请在页面填写本地 Key 或设置环境变量 GEMINI_API_KEY。")
+
+    if not welcome_enabled and not reply_enabled:
+        return {"has_new_activity": False, "speech": "", "emotion": "", "new_users": [], "new_messages": []}
+
+    from google import genai
+
+    client = genai.Client(api_key=key)
+
+    with _state_lock:
+        prev_id = _last_interaction_id
+        known_users = list(_welcomed_users[-60:])
+        known_msgs = list(_replied_messages[-40:])
+
+    base_persona = (persona or "").strip() or "你是一位性格元气、反应机灵、说话像好朋友聊天一样的直播互动搭子。"
+    w_style = (welcome_style or "").strip() or "热情亲切地直接喊出新观众昵称欢迎进直播间"
+
+    tasks = []
+    if reply_enabled:
+        tasks.append("1. 查看弹幕窗口截图中最新出现的观众弹幕/提问（通常是底部最新的几条），用生动自然的口语直接回答互动；如果同时提供了摄像头画面，请结合镜头里的实物回答观众问题。")
+    else:
+        tasks.append("1. 当前【关闭】了弹幕回复，请忽略普通聊天弹幕。")
+
+    if welcome_enabled:
+        tasks.append(f"2. 查看弹幕/提示区域中最新进入直播间的观众（例如“XXX 来了”“欢迎 XXX”“XXX 进入了直播间”等），按以下风格欢迎：{w_style}。如果同时进了多人，合并热情欢迎即可。")
+    else:
+        tasks.append("2. 当前【关闭】了欢迎新人，请忽略观众进场提示。")
+
+    system_instruction = (
+        f"{base_persona}\n"
+        "你现在正在实时盯着直播间的弹幕/进场窗口帮主播做语音互动。\n"
+        + "\n".join(tasks)
+        + "\n去重硬规则：\n"
+        "- 下面会列出最近已经欢迎过的用户和已经回复过的弹幕，绝对不要重复欢迎或重复回答它们！\n"
+        "- 忽略系统公告、主播自己说的话、以及没有新意的旧历史消息。\n"
+        "- 如果截图里没有任何符合开启条件的新动态，请务必把 has_new_activity 设为 false，speech 留空。\n"
+        "- 如果有新动态，把回复和欢迎自然融合成 1 到 3 句顺口的话（约 20 到 85 字），纯中文口语，不要带表情符号、括号动作或“我看到弹幕窗口里”这类机械字眼。\n"
+        "- 昵称太长、乱码或带一堆符号时，自然简称一下（比如“这位新朋友”或取好念的前几个字），读起来才像真人。"
+    )
+
+    input_blocks = [
+        {"type": "image", "mime_type": danmaku_mime, "data": danmaku_b64},
+    ]
+    if camera_b64:
+        input_blocks.append({"type": "image", "mime_type": camera_mime, "data": camera_b64})
+
+    user_prompt = (
+        f"图 1 是当前直播间弹幕/进场窗口的实时截图。"
+        + ("图 2 是当前 DJI Pocket 4P 摄像头正在展示的实物画面。" if camera_b64 else "")
+        + f"\n【已欢迎过的观众名单（不要重复欢迎）】：{json.dumps(known_users, ensure_ascii=False)}"
+        + f"\n【已回复过的弹幕摘要（不要重复回复）】：{json.dumps(known_msgs, ensure_ascii=False)}"
+        + ("\n主播手动触发了一次立即看弹幕，请重点看最底部最新的消息或进场观众并回应。" if force_read else "\n请检查最底部有没有还没处理的新弹幕或新进场观众；如果没有，设 has_new_activity=false。")
+    )
+    input_blocks.append({"type": "text", "text": user_prompt})
+
+    create_kwargs = {
+        "model": model,
+        "input": input_blocks,
+        "system_instruction": system_instruction,
+        "response_format": {
+            "type": "text",
+            "mime_type": "application/json",
+            "schema": DanmakuNarration.model_json_schema(),
+        },
+        "generation_config": {
+            "thinking_level": thinking_level or "low",
+        },
+        "store": True,
+    }
+    if prev_id:
+        create_kwargs["previous_interaction_id"] = prev_id
+
+    try:
+        interaction = client.interactions.create(**create_kwargs)
+    except Exception:
+        if prev_id:
+            create_kwargs.pop("previous_interaction_id", None)
+            interaction = client.interactions.create(**create_kwargs)
+            with _state_lock:
+                _turn_count = 0
+        else:
+            raise
+
+    raw_text = (interaction.output_text or "").strip()
+    parsed = DanmakuNarration.model_validate_json(raw_text)
+
+    with _state_lock:
+        _last_interaction_id = interaction.id
+        _turn_count += 1
+        turns = _turn_count
+        if parsed.has_new_activity:
+            for u in parsed.new_users:
+                u = (u or "").strip()
+                if u and u not in _welcomed_users:
+                    _welcomed_users.append(u)
+            del _welcomed_users[:-100]
+            for m in parsed.new_messages:
+                m = (m or "").strip()
+                if m and m not in _replied_messages:
+                    _replied_messages.append(m)
+            del _replied_messages[:-60]
+        welcomed_cnt = len(_welcomed_users)
+        replied_cnt = len(_replied_messages)
+        recent_users = list(_welcomed_users[-10:])
+
+    return {
+        "has_new_activity": bool(parsed.has_new_activity),
+        "new_users": parsed.new_users,
+        "new_messages": parsed.new_messages,
+        "speech": (parsed.speech or "").strip(),
+        "emotion": (parsed.emotion or "").strip(),
+        "model": model,
+        "memory_turns": turns,
+        "welcomed_count": welcomed_cnt,
+        "replied_count": replied_cnt,
+        "recent_users": recent_users,
     }

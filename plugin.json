@@ -1,7 +1,7 @@
 {
   "name": "voice-hub",
   "displayName": "Antigravity 语音中心",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "本地情感语音播报与离线语音识别插件：支持 Qwen3-TTS 本地 GPU 情感语音引擎、Edge-TTS 免费轻量引擎、云端对话剪贴板/网页朗读、离线 Whisper 语音输入及安卓手机局域网控制（全部模型与依赖存放在 D 盘）。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

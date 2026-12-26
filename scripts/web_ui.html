@@ -59,7 +59,7 @@
     input:checked + .slider:before { transform: translateX(20px); }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
     label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
-    select, input[type="number"], input[type="text"], textarea {
+    select, input[type="number"], input[type="text"], input[type="password"], textarea {
       background: #0f172a; color: var(--text); border: 1px solid var(--border);
       border-radius: 10px; padding: 10px 12px; font-size: 14px; font-family: inherit;
     }
@@ -299,6 +299,98 @@
     </div>
   </div>
 
+  <!-- Live Danmaku & Viewer Welcome (Window Screen Capture) -->
+  <div class="card">
+    <h2>💬 直播弹幕监控 &amp; 欢迎新人（直接观看指定窗口）</h2>
+    <div class="sub" style="margin-bottom:10px;">
+      支持抖音直播伴侣、B站直播姬、视频号中控台、小红书、OBS 弹幕窗或任意浏览器直播间！点击下方按钮选中那个窗口，再用红框框住「弹幕 + 进场提示」区域即可自动读弹幕、欢迎新人，不碰平台接口零风控。
+    </div>
+
+    <div class="toggle-row">
+      <div class="toggle-info">
+        <div class="title">👋 自动欢迎新人进直播间</div>
+        <div class="desc">识别到“XXX 来了 / XXX 进入了直播间”时点名热情欢迎（自动去重，不反复欢迎同一人）</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="danmaku_welcome_enabled" onchange="saveDanmakuSettings()"><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div class="toggle-info">
+        <div class="title">💬 自动回复直播弹幕提问</div>
+        <div class="desc">自动识别最新观众提问并自然口语回答（已回复的弹幕自动跳过）</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="danmaku_reply_enabled" onchange="saveDanmakuSettings()"><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div class="toggle-info">
+        <div class="title">📹 联动 DJI Pocket 4P 画面答弹幕</div>
+        <div class="desc">如果上方摄像头已开启，回复弹幕时自动附带当前实物画面，观众问宝石/商品细节直接看着答</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="danmaku_with_camera" onchange="saveDanmakuSettings()"><span class="slider"></span></label>
+    </div>
+
+    <label class="field" style="margin-top:10px;">欢迎新人话术风格
+      <input type="text" id="danmaku_welcome_style" placeholder="例如：热情亲切像朋友一样点名欢迎，顺带招呼大家看镜头里的宝贝" onchange="saveDanmakuSettings()" />
+    </label>
+
+    <div class="grid" style="margin-top:12px;">
+      <label class="field">弹幕扫描间隔
+        <select id="danmakuIntervalSec">
+          <option value="3">每 3 秒扫描（高活跃直播间）</option>
+          <option value="5" selected>每 5 秒扫描（推荐）</option>
+          <option value="8">每 8 秒扫描（省 Token）</option>
+          <option value="12">每 12 秒扫描</option>
+        </select>
+      </label>
+      <label class="field">弹幕播报输出
+        <select id="danmakuOutputTarget">
+          <option value="pc">🖥️ 电脑扬声器（推荐给 OBS 捕获）</option>
+          <option value="browser">📱 当前浏览器播放</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="btn-row">
+      <button onclick="startDanmakuWindow()">🪟 选择弹幕/直播窗口</button>
+      <button class="secondary" onclick="stopDanmakuWindow()">✖ 停止窗口共享</button>
+      <button class="secondary" onclick="resetDanmakuMem()">🔄 清空已欢迎/已回复名单</button>
+    </div>
+
+    <!-- Window Preview with Live Red Crop Box -->
+    <div id="danmakuPreviewWrap" style="margin-top:12px; position:relative; background:#020617; border-radius:12px; overflow:hidden; border:1px solid var(--border); min-height:160px; display:flex; align-items:center; justify-content:center;">
+      <div id="danmakuStage" style="position:relative; display:none; max-width:100%;">
+        <video id="danmakuVideo" autoplay playsinline muted style="display:block; max-width:100%; max-height:360px;"></video>
+        <div id="cropOverlay" style="position:absolute; border:2px solid #ef4444; background:rgba(239,68,68,0.12); pointer-events:none; box-shadow:0 0 0 9999px rgba(0,0,0,0.45);"></div>
+      </div>
+      <div id="danmakuPlaceholder" class="sub">尚未选择窗口（点「🪟 选择弹幕/直播窗口」，选中直播伴侣或直播间页面）</div>
+      <canvas id="danmakuCanvas" style="display:none;"></canvas>
+      <canvas id="danmakuDiffCanvas" width="80" height="80" style="display:none;"></canvas>
+    </div>
+
+    <!-- Crop Sliders (isolate only the chat/join panel!) -->
+    <div class="grid" style="margin-top:10px;">
+      <label class="field">红框左起 X (<span id="lblCropX">0</span>%)
+        <input type="range" id="cropX" min="0" max="90" value="0" oninput="updateCropBox()" onchange="saveDanmakuSettings()" />
+      </label>
+      <label class="field">红框顶起 Y (<span id="lblCropY">0</span>%)
+        <input type="range" id="cropY" min="0" max="90" value="0" oninput="updateCropBox()" onchange="saveDanmakuSettings()" />
+      </label>
+      <label class="field">红框宽度 W (<span id="lblCropW">100</span>%)
+        <input type="range" id="cropW" min="10" max="100" value="100" oninput="updateCropBox()" onchange="saveDanmakuSettings()" />
+      </label>
+      <label class="field">红框高度 H (<span id="lblCropH">100</span>%)
+        <input type="range" id="cropH" min="10" max="100" value="100" oninput="updateCropBox()" onchange="saveDanmakuSettings()" />
+      </label>
+    </div>
+    <div class="sub" style="margin-top:4px;">💡 用上面 4 个滑块把红框套在「弹幕 + 进场提示」小区域上，系统<strong>只裁剪红框内画面</strong>发给 AI，字更清晰、省 70% Token、保护屏幕隐私！</div>
+
+    <div class="btn-row">
+      <button class="purple" id="btnReadDanmakuNow" onclick="scanDanmakuOnce(true)">👀 立即看一次弹幕并回应</button>
+      <button class="ok" id="btnAutoDanmaku" onclick="toggleAutoDanmaku()">▶ 开启自动看弹幕 &amp; 欢迎新人</button>
+    </div>
+    <div class="status-line" id="danmakuStatus"></div>
+    <div class="lan-box" id="danmakuLogBox" style="display:none;"></div>
+  </div>
+
   <!-- Manual / Cloud Reply Player -->
   <div class="card">
     <h2>📢 云端/任意对话朗读（支持安卓手机直接出声）</h2>
@@ -395,6 +487,19 @@ async function fetchStatus() {
       document.getElementById('vision_dynamic_emotion').checked = cfg.vision_dynamic_emotion !== false;
       document.getElementById('vision_persona').value = cfg.vision_persona || '';
       renderVisionBadge(data.vision_status || {});
+    }
+    const dw = document.getElementById('danmaku_welcome_enabled');
+    if (dw) {
+      dw.checked = cfg.danmaku_welcome_enabled !== false;
+      document.getElementById('danmaku_reply_enabled').checked = cfg.danmaku_reply_enabled !== false;
+      document.getElementById('danmaku_with_camera').checked = cfg.danmaku_with_camera !== false;
+      document.getElementById('danmaku_welcome_style').value = cfg.danmaku_welcome_style || '';
+      const crop = cfg.danmaku_crop || { x: 0, y: 0, w: 100, h: 100 };
+      document.getElementById('cropX').value = crop.x ?? 0;
+      document.getElementById('cropY').value = crop.y ?? 0;
+      document.getElementById('cropW').value = crop.w ?? 100;
+      document.getElementById('cropH').value = crop.h ?? 100;
+      updateCropBox();
     }
 
     updateEngineVisibility();
@@ -947,6 +1052,241 @@ document.addEventListener('keydown', (e) => {
     captureAndNarrate(false);
   }
 });
+
+// === Live Danmaku & Viewer Welcome (Window Capture + Red Crop Box) ===
+let danmakuStream = null;
+let danmakuTimer = null;
+let danmakuBusy = false;
+let prevDanmakuPixels = null;
+
+function getCropRect() {
+  const x = Number(document.getElementById('cropX').value) || 0;
+  const y = Number(document.getElementById('cropY').value) || 0;
+  let w = Number(document.getElementById('cropW').value) || 100;
+  let h = Number(document.getElementById('cropH').value) || 100;
+  if (x + w > 100) w = Math.max(10, 100 - x);
+  if (y + h > 100) h = Math.max(10, 100 - y);
+  return { x, y, w, h };
+}
+
+function updateCropBox() {
+  const r = getCropRect();
+  document.getElementById('lblCropX').textContent = r.x;
+  document.getElementById('lblCropY').textContent = r.y;
+  document.getElementById('lblCropW').textContent = r.w;
+  document.getElementById('lblCropH').textContent = r.h;
+  const ov = document.getElementById('cropOverlay');
+  if (ov) {
+    ov.style.left = r.x + '%';
+    ov.style.top = r.y + '%';
+    ov.style.width = r.w + '%';
+    ov.style.height = r.h + '%';
+  }
+}
+
+async function saveDanmakuSettings() {
+  const payload = {
+    danmaku_welcome_enabled: document.getElementById('danmaku_welcome_enabled').checked,
+    danmaku_reply_enabled: document.getElementById('danmaku_reply_enabled').checked,
+    danmaku_with_camera: document.getElementById('danmaku_with_camera').checked,
+    danmaku_welcome_style: document.getElementById('danmaku_welcome_style').value,
+    danmaku_crop: getCropRect(),
+  };
+  await fetch('/api/config', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  document.getElementById('danmakuStatus').textContent = '弹幕监控设置与裁剪框已保存！';
+}
+
+async function resetDanmakuMem() {
+  const res = await fetch('/api/vision/danmaku/reset', { method: 'POST' });
+  const data = await res.json();
+  if (data.ok) {
+    prevDanmakuPixels = null;
+    document.getElementById('danmakuStatus').textContent = '🔄 已清空已欢迎观众与已回复弹幕名单！';
+  }
+}
+
+async function startDanmakuWindow() {
+  const st = document.getElementById('danmakuStatus');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    st.textContent = '请在电脑端 Chrome / Edge 打开 http://127.0.0.1:18765 使用窗口共享。';
+    return;
+  }
+  stopDanmakuWindow();
+  try {
+    danmakuStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { cursor: 'never', frameRate: { ideal: 5, max: 10 } },
+      audio: false
+    });
+    const v = document.getElementById('danmakuVideo');
+    v.srcObject = danmakuStream;
+    document.getElementById('danmakuStage').style.display = 'inline-block';
+    document.getElementById('danmakuPlaceholder').style.display = 'none';
+    prevDanmakuPixels = null;
+    updateCropBox();
+    danmakuStream.getVideoTracks()[0].addEventListener('ended', () => stopDanmakuWindow());
+    st.textContent = '✅ 已连接弹幕窗口！用下方红框滑块框住弹幕/进场区域，然后点「开启自动看弹幕」。';
+  } catch (e) {
+    st.textContent = '未选择窗口或取消共享：' + e.message;
+  }
+}
+
+function stopDanmakuWindow() {
+  if (danmakuTimer) toggleAutoDanmaku();
+  if (danmakuStream) {
+    danmakuStream.getTracks().forEach(t => t.stop());
+    danmakuStream = null;
+  }
+  const v = document.getElementById('danmakuVideo');
+  if (v) v.srcObject = null;
+  const stage = document.getElementById('danmakuStage');
+  if (stage) stage.style.display = 'none';
+  const ph = document.getElementById('danmakuPlaceholder');
+  if (ph) ph.style.display = 'block';
+}
+
+function grabCroppedDanmaku(checkDiff = false) {
+  const v = document.getElementById('danmakuVideo');
+  if (!v || !danmakuStream || v.videoWidth === 0) return { img: null, changed: false, score: 0 };
+  const r = getCropRect();
+  const sx = Math.round(v.videoWidth * (r.x / 100));
+  const sy = Math.round(v.videoHeight * (r.y / 100));
+  const sw = Math.max(32, Math.round(v.videoWidth * (r.w / 100)));
+  const sh = Math.max(32, Math.round(v.videoHeight * (r.h / 100)));
+
+  let score = 100;
+  if (checkDiff) {
+    const dc = document.getElementById('danmakuDiffCanvas');
+    const dctx = dc.getContext('2d', { willReadFrequently: true });
+    dctx.drawImage(v, sx, sy, sw, sh, 0, 0, dc.width, dc.height);
+    const data = dctx.getImageData(0, 0, dc.width, dc.height).data;
+    if (!prevDanmakuPixels) {
+      prevDanmakuPixels = new Uint8ClampedArray(data);
+    } else {
+      let diffSum = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        diffSum += Math.abs(data[i] - prevDanmakuPixels[i])
+          + Math.abs(data[i+1] - prevDanmakuPixels[i+1])
+          + Math.abs(data[i+2] - prevDanmakuPixels[i+2]);
+      }
+      score = diffSum / (dc.width * dc.height * 3);
+      if (score >= 1.8) prevDanmakuPixels = new Uint8ClampedArray(data);
+      else return { img: null, changed: false, score };
+    }
+  }
+
+  const c = document.getElementById('danmakuCanvas');
+  const maxDim = 1080;
+  const scale = Math.min(1, maxDim / Math.max(sw, sh));
+  c.width = Math.round(sw * scale);
+  c.height = Math.round(sh * scale);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return { img: c.toDataURL('image/jpeg', 0.88), changed: true, score };
+}
+
+async function scanDanmakuOnce(forceRead = false) {
+  const st = document.getElementById('danmakuStatus');
+  if (danmakuBusy) return;
+  if (!danmakuStream) {
+    st.textContent = '请先点「🪟 选择弹幕/直播窗口」。';
+    return;
+  }
+  const snap = grabCroppedDanmaku(!forceRead);
+  if (!snap.img) {
+    st.textContent = `弹幕区暂无变化（像素变化 ${snap.score.toFixed(2)}），跳过本次调用省 Token。`;
+    return;
+  }
+
+  danmakuBusy = true;
+  const btn = document.getElementById('btnReadDanmakuNow');
+  btn.disabled = true;
+  st.textContent = '👀 正在识别新弹幕与进场观众...';
+
+  const withCam = document.getElementById('danmaku_with_camera').checked;
+  const camImg = withCam ? grabFrameBase64() : null;
+  const outTarget = document.getElementById('danmakuOutputTarget').value;
+
+  try {
+    const res = await fetch('/api/vision/danmaku', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        danmaku_image: snap.img,
+        camera_image: camImg || '',
+        welcome_enabled: document.getElementById('danmaku_welcome_enabled').checked,
+        reply_enabled: document.getElementById('danmaku_reply_enabled').checked,
+        force_read: forceRead,
+        speak_mode: outTarget === 'pc' ? 'pc' : 'none',
+      })
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '弹幕识别失败');
+
+    if (!data.has_new_activity || !data.speech) {
+      st.textContent = `已扫描（${data.vision_sec}s）：暂未发现未处理的新弹幕或新观众。`;
+    } else {
+      const box = document.getElementById('danmakuLogBox');
+      box.style.display = 'block';
+      const usersStr = (data.new_users && data.new_users.length) ? data.new_users.join('、') : '无';
+      const msgsStr = (data.new_messages && data.new_messages.length) ? data.new_messages.join(' | ') : '无';
+      box.innerHTML =
+        `<div><strong>👋 本次欢迎新人</strong>：${escapeHtml(usersStr)}（累计 ${data.welcomed_count || 0} 人）</div>` +
+        `<div><strong>💬 本次回复弹幕</strong>：${escapeHtml(msgsStr)}</div>` +
+        `<div><strong>🎭 动态情绪</strong>：${escapeHtml(data.emotion || '默认')}</div>` +
+        `<div style="margin-top:6px;"><strong>🗣️ 播报内容</strong>：${escapeHtml(data.speech)}</div>`;
+      st.textContent = `✅ 弹幕/欢迎响应成功（${data.vision_sec}s），正在情绪播报！`;
+
+      if (outTarget === 'browser') {
+        const useDyn = document.getElementById('vision_dynamic_emotion').checked;
+        const ttsBody = { text: data.speech, source: 'danmaku-browser' };
+        if (useDyn && data.emotion) ttsBody.qwen_instruct = data.emotion;
+        const tRes = await fetch('/api/tts', {
+          method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(ttsBody)
+        });
+        if (tRes.ok) {
+          const blob = await tRes.blob();
+          const audio = document.getElementById('audioPlayer');
+          audio.src = URL.createObjectURL(blob);
+          audio.style.display = 'block';
+          await audio.play();
+        }
+      }
+      fetchStatus();
+    }
+  } catch (e) {
+    st.textContent = '弹幕识别出错：' + e.message;
+  } finally {
+    danmakuBusy = false;
+    btn.disabled = false;
+  }
+}
+
+function toggleAutoDanmaku() {
+  const btn = document.getElementById('btnAutoDanmaku');
+  const st = document.getElementById('danmakuStatus');
+  if (danmakuTimer) {
+    clearInterval(danmakuTimer);
+    danmakuTimer = null;
+    btn.textContent = '▶ 开启自动看弹幕 & 欢迎新人';
+    btn.classList.remove('danger');
+    btn.classList.add('ok');
+    st.textContent = '已停止自动看弹幕。';
+    return;
+  }
+  if (!danmakuStream) {
+    st.textContent = '请先点击「🪟 选择弹幕/直播窗口」共享你的直播间/弹幕窗口。';
+    return;
+  }
+  const sec = Number(document.getElementById('danmakuIntervalSec').value) || 5;
+  btn.textContent = '⏹ 停止自动看弹幕';
+  btn.classList.remove('ok');
+  btn.classList.add('danger');
+  st.textContent = `✅ 自动看弹幕已启动（每 ${sec} 秒检测红框区域变化并自动欢迎/答复）。`;
+  scanDanmakuOnce(true);
+  danmakuTimer = setInterval(() => scanDanmakuOnce(false), sec * 1000);
+}
 
 fetchStatus();
 refreshCameras();
