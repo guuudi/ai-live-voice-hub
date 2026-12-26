@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import io
 import json
 import os
 import socket
@@ -59,6 +61,7 @@ from vision_narrator import (
     save_api_key,
     set_product_notes,
 )
+from window_capture import capture_window_jpeg, list_visible_windows
 
 PLUGIN_DIR = REAL_PLUGIN_DIR
 SERVER_PID_PATH = os.path.join(PLUGIN_DIR, "server.pid")
@@ -69,6 +72,7 @@ RECENT_HISTORY = []
 LAST_SELF_CLIPBOARD = ""
 ACTIVE_SPEAK_TASKS = set()
 SPEAK_EPOCH = 0
+LAST_WINDOW_DIFF_THUMB = {}
 
 
 def save_config(cfg: dict):
@@ -656,16 +660,93 @@ def _split_data_url(raw: str) -> tuple[str, str]:
     return raw, "image/jpeg"
 
 
+async def handle_windows_list(_request: web.Request):
+    loop = asyncio.get_running_loop()
+    wins = await loop.run_in_executor(None, list_visible_windows)
+    return web.json_response({"ok": True, "windows": wins})
+
+
+async def handle_window_capture(request: web.Request):
+    try:
+        hwnd = int(request.query.get("hwnd", "0"))
+    except ValueError:
+        return web.json_response({"ok": False, "error": "Invalid hwnd"}, status=400)
+    if not hwnd:
+        return web.json_response({"ok": False, "error": "Missing hwnd"}, status=400)
+    cx = float(request.query.get("x", "0") or 0)
+    cy = float(request.query.get("y", "0") or 0)
+    cw = float(request.query.get("w", "100") or 100)
+    ch = float(request.query.get("h", "100") or 100)
+    max_dim = int(request.query.get("max_dim", "960") or 960)
+    loop = asyncio.get_running_loop()
+    try:
+        jpg = await loop.run_in_executor(None, capture_window_jpeg, hwnd, cx, cy, cw, ch, max_dim, 82)
+        return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    except Exception as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+
+def _compute_jpeg_diff(key: str, jpg_bytes: bytes) -> float:
+    from PIL import Image
+    img = Image.open(io.BytesIO(jpg_bytes)).convert("RGB").resize((80, 80))
+    pixels = list(img.getdata())
+    prev = LAST_WINDOW_DIFF_THUMB.get(key)
+    if prev is None:
+        LAST_WINDOW_DIFF_THUMB[key] = pixels
+        return 100.0
+    diff_sum = 0
+    for (r1, g1, b1), (r2, g2, b2) in zip(pixels, prev):
+        diff_sum += abs(r1 - r2) + abs(g1 - g2) + abs(b1 - b2)
+    score = diff_sum / (len(pixels) * 3)
+    if score >= 1.6:
+        LAST_WINDOW_DIFF_THUMB[key] = pixels
+    return score
+
+
 async def handle_vision_danmaku(request: web.Request):
-    """Receives cropped screenshot of a live-chat/danmaku window (+ optional camera frame) and responds via Qwen3-TTS."""
+    """Receives either a native Windows hwnd+crop OR a browser screenshot of a live-chat/danmaku window (+ optional camera frame) and responds via Qwen3-TTS."""
     try:
         body = await request.json()
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
 
-    danmaku_b64, danmaku_mime = _split_data_url(body.get("danmaku_image") or "")
-    if not danmaku_b64:
-        return web.json_response({"ok": False, "error": "未收到弹幕窗口截图"}, status=400)
+    force_read = bool(body.get("force_read", False))
+    hwnd = int(body.get("hwnd") or 0)
+    loop = asyncio.get_running_loop()
+
+    if hwnd:
+        crop = body.get("crop") or {}
+        cx = float(crop.get("x", 0))
+        cy = float(crop.get("y", 0))
+        cw = float(crop.get("w", 100))
+        ch = float(crop.get("h", 100))
+        try:
+            jpg_bytes = await loop.run_in_executor(None, capture_window_jpeg, hwnd, cx, cy, cw, ch, 1080, 88)
+        except Exception as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+        diff_key = f"{hwnd}:{cx}:{cy}:{cw}:{ch}"
+        if not force_read:
+            score = _compute_jpeg_diff(diff_key, jpg_bytes)
+            if score < 1.6:
+                return web.json_response({
+                    "ok": True,
+                    "has_new_activity": False,
+                    "unchanged": True,
+                    "diff_score": round(score, 2),
+                    "speech": "",
+                    "vision_sec": 0,
+                })
+        else:
+            _compute_jpeg_diff(diff_key, jpg_bytes)
+
+        danmaku_b64 = base64.b64encode(jpg_bytes).decode("ascii")
+        danmaku_mime = "image/jpeg"
+    else:
+        danmaku_b64, danmaku_mime = _split_data_url(body.get("danmaku_image") or "")
+        if not danmaku_b64:
+            return web.json_response({"ok": False, "error": "请先在下拉列表选择一个电脑窗口（或开启浏览器共享）"}, status=400)
+
     cam_b64, cam_mime = _split_data_url(body.get("camera_image") or "")
 
     cfg = load_config()
@@ -679,10 +760,8 @@ async def handle_vision_danmaku(request: web.Request):
     if reply_enabled is None:
         reply_enabled = bool(cfg.get("danmaku_reply_enabled", True))
     welcome_style = cfg.get("danmaku_welcome_style", "")
-    force_read = bool(body.get("force_read", False))
     speak_mode = body.get("speak_mode", "pc")
 
-    loop = asyncio.get_running_loop()
     t0 = time.perf_counter()
     try:
         result = await loop.run_in_executor(
@@ -843,6 +922,8 @@ def main():
     app.on_cleanup.append(on_cleanup)
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/status", handle_status)
+    app.router.add_get("/api/windows", handle_windows_list)
+    app.router.add_get("/api/windows/capture", handle_window_capture)
     app.router.add_post("/api/config", handle_update_config)
     app.router.add_post("/api/qwen/load", handle_qwen_load)
     app.router.add_post("/api/qwen/unload", handle_qwen_unload)

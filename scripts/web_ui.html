@@ -333,6 +333,9 @@
     </label>
 
     <div class="grid" style="margin-top:12px;">
+      <label class="field">直接选择电脑上的弹幕/直播窗口（支持后台抓取，Antigravity/Chrome/手机通用！）
+        <select id="nativeWindowSelect" onchange="onNativeWindowSelected()"></select>
+      </label>
       <label class="field">弹幕扫描间隔
         <select id="danmakuIntervalSec">
           <option value="3">每 3 秒扫描（高活跃直播间）</option>
@@ -350,18 +353,20 @@
     </div>
 
     <div class="btn-row">
-      <button onclick="startDanmakuWindow()">🪟 选择弹幕/直播窗口</button>
-      <button class="secondary" onclick="stopDanmakuWindow()">✖ 停止窗口共享</button>
+      <button onclick="startNativeWindowPreview()">🪟 预览并锁定选中窗口</button>
+      <button class="secondary" onclick="refreshNativeWindows()">🔄 刷新电脑窗口列表</button>
+      <button class="secondary" onclick="stopDanmakuWindow()">✖ 停止预览</button>
       <button class="secondary" onclick="resetDanmakuMem()">🔄 清空已欢迎/已回复名单</button>
     </div>
 
     <!-- Window Preview with Live Red Crop Box -->
     <div id="danmakuPreviewWrap" style="margin-top:12px; position:relative; background:#020617; border-radius:12px; overflow:hidden; border:1px solid var(--border); min-height:160px; display:flex; align-items:center; justify-content:center;">
       <div id="danmakuStage" style="position:relative; display:none; max-width:100%;">
-        <video id="danmakuVideo" autoplay playsinline muted style="display:block; max-width:100%; max-height:360px;"></video>
+        <img id="danmakuNativeImg" alt="窗口预览" style="display:none; max-width:100%; max-height:360px; user-select:none;" />
+        <video id="danmakuVideo" autoplay playsinline muted style="display:none; max-width:100%; max-height:360px;"></video>
         <div id="cropOverlay" style="position:absolute; border:2px solid #ef4444; background:rgba(239,68,68,0.12); pointer-events:none; box-shadow:0 0 0 9999px rgba(0,0,0,0.45);"></div>
       </div>
-      <div id="danmakuPlaceholder" class="sub">尚未选择窗口（点「🪟 选择弹幕/直播窗口」，选中直播伴侣或直播间页面）</div>
+      <div id="danmakuPlaceholder" class="sub">在上方下拉框选好「视频号直播伴侣 / 抖音直播伴侣 / B站直播姬」等窗口，点「🪟 预览并锁定选中窗口」（窗口放后台也能抓，不要最小化即可）</div>
       <canvas id="danmakuCanvas" style="display:none;"></canvas>
       <canvas id="danmakuDiffCanvas" width="80" height="80" style="display:none;"></canvas>
     </div>
@@ -957,14 +962,18 @@ async function refreshCameras() {
       sel.innerHTML = '<option value="">未检测到摄像头（请先开启预览授权或插上 DJI Pocket 4P）</option>';
       return;
     }
-    const prev = sel.value;
+    const prev = sel.value || localStorage.getItem('agy_vh_cam_label') || '';
     sel.innerHTML = cams.map((c, i) => {
       const label = c.label || `摄像头 #${i + 1}`;
       return `<option value="${escapeHtml(c.deviceId)}">${escapeHtml(label)}</option>`;
     }).join('');
+    const savedByLabel = cams.find(c => c.label && c.label === prev);
+    const obsCam = cams.find(c => /obs virtual camera/i.test(c.label || ''));
     const dji = cams.find(c => /dji|osmo|pocket/i.test(c.label || ''));
-    if (!prev && dji) sel.value = dji.deviceId;
+    if (savedByLabel) sel.value = savedByLabel.deviceId;
     else if (prev && cams.some(c => c.deviceId === prev)) sel.value = prev;
+    else if (obsCam) sel.value = obsCam.deviceId;
+    else if (dji) sel.value = dji.deviceId;
   } catch (e) {
     document.getElementById('visionStatus').textContent = '枚举摄像头失败：' + e.message;
   }
@@ -977,7 +986,11 @@ async function startCamera() {
     return;
   }
   stopCamera();
-  const deviceId = document.getElementById('cameraSelect').value;
+  const selEl = document.getElementById('cameraSelect');
+  const deviceId = selEl.value;
+  if (selEl.selectedOptions && selEl.selectedOptions[0]) {
+    try { localStorage.setItem('agy_vh_cam_label', selEl.selectedOptions[0].textContent || ''); } catch (_) {}
+  }
   const videoConstraint = deviceId
     ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
     : { width: { ideal: 1280 }, height: { ideal: 720 } };
@@ -1145,11 +1158,88 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// === Live Danmaku & Viewer Welcome (Window Capture + Red Crop Box) ===
+// === Live Danmaku & Viewer Welcome (Native Windows Window Capture + Red Crop Box) ===
 let danmakuStream = null;
+let danmakuNativeHwnd = 0;
+let danmakuPreviewTimer = null;
 let danmakuTimer = null;
 let danmakuBusy = false;
 let prevDanmakuPixels = null;
+
+async function refreshNativeWindows() {
+  const sel = document.getElementById('nativeWindowSelect');
+  try {
+    const res = await fetch('/api/windows');
+    const data = await res.json();
+    const wins = data.windows || [];
+    if (!wins.length) {
+      sel.innerHTML = '<option value="">未检测到可见窗口（请先打开直播伴侣且不要最小化）</option>';
+      return;
+    }
+    const prev = sel.value;
+    sel.innerHTML = wins.map(w =>
+      `<option value="${w.hwnd}">${escapeHtml(w.title)} (${w.width}×${w.height})</option>`
+    ).join('');
+    if (prev && wins.some(w => String(w.hwnd) === String(prev))) {
+      sel.value = prev;
+    } else {
+      const preferred = wins.find(w => /直播伴侣|直播姬|弹幕|视频号|抖音|哔哩哔哩|小红书/i.test(w.title));
+      if (preferred) sel.value = String(preferred.hwnd);
+    }
+  } catch (e) {
+    document.getElementById('danmakuStatus').textContent = '获取电脑窗口列表失败：' + e.message;
+  }
+}
+
+function onNativeWindowSelected() {
+  if (danmakuNativeHwnd) startNativeWindowPreview();
+}
+
+async function refreshNativePreviewFrame() {
+  if (!danmakuNativeHwnd) return;
+  const img = document.getElementById('danmakuNativeImg');
+  const url = `/api/windows/capture?hwnd=${danmakuNativeHwnd}&max_dim=960&t=${Date.now()}`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      document.getElementById('danmakuStatus').textContent = '窗口抓取提示：' + (err.error || res.status);
+      return;
+    }
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const oldUrl = img.dataset.objUrl;
+    img.src = objUrl;
+    img.dataset.objUrl = objUrl;
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+    img.style.display = 'block';
+    document.getElementById('danmakuVideo').style.display = 'none';
+    document.getElementById('danmakuStage').style.display = 'inline-block';
+    document.getElementById('danmakuPlaceholder').style.display = 'none';
+    updateCropBox();
+  } catch (e) {
+    document.getElementById('danmakuStatus').textContent = '窗口预览刷新失败：' + e.message;
+  }
+}
+
+async function startNativeWindowPreview() {
+  const st = document.getElementById('danmakuStatus');
+  const sel = document.getElementById('nativeWindowSelect');
+  const hwnd = Number(sel.value) || 0;
+  if (!hwnd) {
+    await refreshNativeWindows();
+    const retryHwnd = Number(sel.value) || 0;
+    if (!retryHwnd) {
+      st.textContent = '请先打开你的直播伴侣/弹幕窗口（不要最小化），再点刷新列表。';
+      return;
+    }
+  }
+  stopDanmakuWindow();
+  danmakuNativeHwnd = Number(sel.value) || 0;
+  st.textContent = '✅ 已锁定电脑窗口！正在实时预览，请拖动下方 4 个滑块把红框套在弹幕与进场区上。';
+  await refreshNativePreviewFrame();
+  danmakuPreviewTimer = setInterval(refreshNativePreviewFrame, 1500);
+}
 
 function getCropRect() {
   const x = Number(document.getElementById('cropX').value) || 0;
@@ -1199,102 +1289,37 @@ async function resetDanmakuMem() {
   }
 }
 
-async function startDanmakuWindow() {
-  const st = document.getElementById('danmakuStatus');
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-    st.textContent = '请在电脑端 Chrome / Edge 打开 http://127.0.0.1:18765 使用窗口共享。';
-    return;
-  }
-  stopDanmakuWindow();
-  try {
-    danmakuStream = await navigator.mediaDevices.getDisplayMedia({
-      video: { cursor: 'never', frameRate: { ideal: 5, max: 10 } },
-      audio: false
-    });
-    const v = document.getElementById('danmakuVideo');
-    v.srcObject = danmakuStream;
-    document.getElementById('danmakuStage').style.display = 'inline-block';
-    document.getElementById('danmakuPlaceholder').style.display = 'none';
-    prevDanmakuPixels = null;
-    updateCropBox();
-    danmakuStream.getVideoTracks()[0].addEventListener('ended', () => stopDanmakuWindow());
-    st.textContent = '✅ 已连接弹幕窗口！用下方红框滑块框住弹幕/进场区域，然后点「开启自动看弹幕」。';
-  } catch (e) {
-    st.textContent = '未选择窗口或取消共享：' + e.message;
-  }
-}
-
 function stopDanmakuWindow() {
   if (danmakuTimer) toggleAutoDanmaku();
+  if (danmakuPreviewTimer) { clearInterval(danmakuPreviewTimer); danmakuPreviewTimer = null; }
+  danmakuNativeHwnd = 0;
   if (danmakuStream) {
     danmakuStream.getTracks().forEach(t => t.stop());
     danmakuStream = null;
   }
   const v = document.getElementById('danmakuVideo');
-  if (v) v.srcObject = null;
+  if (v) { v.srcObject = null; v.style.display = 'none'; }
+  const img = document.getElementById('danmakuNativeImg');
+  if (img) img.style.display = 'none';
   const stage = document.getElementById('danmakuStage');
   if (stage) stage.style.display = 'none';
   const ph = document.getElementById('danmakuPlaceholder');
   if (ph) ph.style.display = 'block';
 }
 
-function grabCroppedDanmaku(checkDiff = false) {
-  const v = document.getElementById('danmakuVideo');
-  if (!v || !danmakuStream || v.videoWidth === 0) return { img: null, changed: false, score: 0 };
-  const r = getCropRect();
-  const sx = Math.round(v.videoWidth * (r.x / 100));
-  const sy = Math.round(v.videoHeight * (r.y / 100));
-  const sw = Math.max(32, Math.round(v.videoWidth * (r.w / 100)));
-  const sh = Math.max(32, Math.round(v.videoHeight * (r.h / 100)));
-
-  let score = 100;
-  if (checkDiff) {
-    const dc = document.getElementById('danmakuDiffCanvas');
-    const dctx = dc.getContext('2d', { willReadFrequently: true });
-    dctx.drawImage(v, sx, sy, sw, sh, 0, 0, dc.width, dc.height);
-    const data = dctx.getImageData(0, 0, dc.width, dc.height).data;
-    if (!prevDanmakuPixels) {
-      prevDanmakuPixels = new Uint8ClampedArray(data);
-    } else {
-      let diffSum = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        diffSum += Math.abs(data[i] - prevDanmakuPixels[i])
-          + Math.abs(data[i+1] - prevDanmakuPixels[i+1])
-          + Math.abs(data[i+2] - prevDanmakuPixels[i+2]);
-      }
-      score = diffSum / (dc.width * dc.height * 3);
-      if (score >= 1.8) prevDanmakuPixels = new Uint8ClampedArray(data);
-      else return { img: null, changed: false, score };
-    }
-  }
-
-  const c = document.getElementById('danmakuCanvas');
-  const maxDim = 1080;
-  const scale = Math.min(1, maxDim / Math.max(sw, sh));
-  c.width = Math.round(sw * scale);
-  c.height = Math.round(sh * scale);
-  const ctx = c.getContext('2d');
-  ctx.drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
-  return { img: c.toDataURL('image/jpeg', 0.88), changed: true, score };
-}
-
 async function scanDanmakuOnce(forceRead = false) {
   const st = document.getElementById('danmakuStatus');
   if (danmakuBusy) return;
-  if (!danmakuStream) {
-    st.textContent = '请先点「🪟 选择弹幕/直播窗口」。';
-    return;
-  }
-  const snap = grabCroppedDanmaku(!forceRead);
-  if (!snap.img) {
-    st.textContent = `弹幕区暂无变化（像素变化 ${snap.score.toFixed(2)}），跳过本次调用省 Token。`;
+  const selHwnd = danmakuNativeHwnd || Number(document.getElementById('nativeWindowSelect').value) || 0;
+  if (!selHwnd) {
+    st.textContent = '请先在下拉列表选择一个电脑窗口并点「🪟 预览并锁定选中窗口」。';
     return;
   }
 
   danmakuBusy = true;
   const btn = document.getElementById('btnReadDanmakuNow');
   btn.disabled = true;
-  st.textContent = '👀 正在识别新弹幕与进场观众...';
+  st.textContent = '👀 正在抓取窗口红框区域并识别新弹幕/进场观众...';
 
   const withCam = document.getElementById('danmaku_with_camera').checked;
   const camImg = withCam ? grabFrameBase64() : null;
@@ -1305,7 +1330,8 @@ async function scanDanmakuOnce(forceRead = false) {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({
-        danmaku_image: snap.img,
+        hwnd: selHwnd,
+        crop: getCropRect(),
         camera_image: camImg || '',
         welcome_enabled: document.getElementById('danmaku_welcome_enabled').checked,
         reply_enabled: document.getElementById('danmaku_reply_enabled').checked,
@@ -1316,7 +1342,9 @@ async function scanDanmakuOnce(forceRead = false) {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || '弹幕识别失败');
 
-    if (!data.has_new_activity || !data.speech) {
+    if (data.unchanged) {
+      st.textContent = `弹幕红框区暂无变化（像素变化 ${data.diff_score}），跳过本次 API 调用省 Token。`;
+    } else if (!data.has_new_activity || !data.speech) {
       st.textContent = `已扫描（${data.vision_sec}s）：暂未发现未处理的新弹幕或新观众。`;
     } else {
       const box = document.getElementById('danmakuLogBox');
@@ -1367,10 +1395,12 @@ function toggleAutoDanmaku() {
     st.textContent = '已停止自动看弹幕。';
     return;
   }
-  if (!danmakuStream) {
-    st.textContent = '请先点击「🪟 选择弹幕/直播窗口」共享你的直播间/弹幕窗口。';
+  const selHwnd = danmakuNativeHwnd || Number(document.getElementById('nativeWindowSelect').value) || 0;
+  if (!selHwnd) {
+    st.textContent = '请先在下拉列表选择一个电脑窗口并点「🪟 预览并锁定选中窗口」。';
     return;
   }
+  if (!danmakuNativeHwnd) startNativeWindowPreview();
   const sec = Number(document.getElementById('danmakuIntervalSec').value) || 5;
   btn.textContent = '⏹ 停止自动看弹幕';
   btn.classList.remove('ok');
@@ -1754,6 +1784,7 @@ document.addEventListener('keydown', (e) => {
 fetchStatus();
 refreshCameras();
 refreshMicrophones();
+refreshNativeWindows();
 </script>
 </body>
 </html>
